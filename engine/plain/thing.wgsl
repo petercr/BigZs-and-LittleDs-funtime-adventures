@@ -1,4 +1,7 @@
-// The things. Behind frame.wgsl, the sun's functions (packages/sun), stuff.wgsl and laid.wgsl. After a change: node kit/plain/make-shader.mjs
+// The things. Behind frame.wgsl, wind.wgsl, the sun's functions (packages/sun), stuff.wgsl and laid.wgsl. After a change: node kit/plain/make-shader.mjs
+
+// Only for solids whose normal map is already on the card.
+const PAINTED = false;
 
 @group(2) @binding(0) var color_picture: texture_2d<f32>;
 @group(2) @binding(1) var normal_picture: texture_2d<f32>;
@@ -24,8 +27,12 @@ const MADE_TO_SHINE = 4.0;
 // Kinds of thing: a model or an own shape, a box, a cylinder.
 const BOX = 1u;
 const CYLINDER = 2u;
+const SKIN = 3u;
 
 struct Point {
+  // mask varying
+  // 0 for ordinary winding, 1 for a mirrored limb, 2 to keep the figure's own normal on either side
+  @location(12) @interpolate(flat) face: u32,
   // the same to the bit as in form.wgsl
   @invariant @builtin(position) at: vec4f,
   @location(0) place: vec3f,
@@ -38,7 +45,7 @@ struct Point {
   // metres from its middle, along its own sides; half its size; which kind it is, and what it is made of
   @location(6) within: vec3f,
   @location(7) @interpolate(flat) half_size: vec3f,
-  // and the number that a game gave it to look unlike others; 1: no shadow falls on it
+  // and the number that a game gave it to look unlike others; flags 1: unshaded, 2: opens
   @location(8) @interpolate(flat) kind: vec4u,
   // its own sides, one metre long
   @location(9) @interpolate(flat) side_x: vec3f,
@@ -47,6 +54,7 @@ struct Point {
 }
 
 @vertex fn vs(
+  // mask input
   // a corner: place, normal, place in its pictures; its own colour and roughness; its own light and metal. A roughness
   // below 0 says that the shape has no surface of its own and takes the thing's.
   @location(0) corner: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f, @location(3) paint: vec4f, @location(4) shine: vec4f,
@@ -54,7 +62,10 @@ struct Point {
   @location(5) x: vec4f, @location(6) y: vec4f, @location(7) z: vec4f, @location(8) color: vec4f, @location(9) surface: vec4f,
 ) -> Point {
   let c = vec4f(corner, 1.0);
-  let place = vec3f(dot(x, c), dot(y, c), dot(z, c));
+  let still = vec3f(dot(x, c), dot(y, c), dot(z, c));
+  let foot = vec3f(x.w, y.w, z.w);
+  let wind = swayed(corner, foot, still.y - foot.y, uv.y, sway_of(surface.w));
+  let place = still + wind.xyz;
   // the thing's own sides; a normal is stretched the other way round than a place
   let a = vec3f(x.x, y.x, z.x);
   let b = vec3f(x.y, y.y, z.y);
@@ -62,22 +73,28 @@ struct Point {
   let long = vec3f(length(a), length(b), length(d));
   let plain = paint.a < 0.0;
   var out: Point;
+  // thing_bytes takes absolute sizes. pieces already reversed any mirrored node.
+  out.face = 0u;
   out.at = frame.matrix * vec4f(place, 1.0);
   out.place = place;
-  out.normal = a * (normal.x / dot(a, a)) + b * (normal.y / dot(b, b)) + d * (normal.z / dot(d, d));
+  // it is shorter the larger the thing is, and so has to be what a fluttering leaf adds, or the light on a large plant would flicker
+  let n = a * (normal.x / dot(a, a)) + b * (normal.y / dot(b, b)) + d * (normal.z / dot(d, d));
+  out.normal = n + vec3f(0.45, 0.0, 0.3) * (wind.w * length(n));
   out.color = paint.rgb * color.rgb;
   // a shape shines in its colour, a model where it was made to
   out.glow = select(shine.rgb * color.rgb * MADE_TO_SHINE * max(1.0 + color.a, 0.0), out.color * max(color.a, 0.0), plain);
-  out.uv = uv;
+  // a mark for the wind is no place in a picture
+  out.uv = select(uv, vec2f(uv.x, -1.0), uv.y <= WIND_MARK);
   out.surface = select(vec2f(paint.a, shine.a), surface.xy, plain);
   out.within = corner * long;
   out.half_size = long * 0.5;
   // a corner without pictures may say what it is made of where its place in them would stand
-  // surface.w: what it is made of, 0 to 31, and 32 more when no shadow falls on it (thing_bytes in plain.blood)
-  out.kind = vec4u(u32(surface.z) & 3u, max(u32(surface.w) & 31u, select(0u, u32(max(-uv.x - 1.0, 0.0)), uv.y < -0.5)), u32(surface.z) >> 2u, (u32(surface.w) >> 5u) & 1u);
+  // surface.w: what it is made of, 0 to 31, 32 when unshaded, 64 when it opens, and its sway from 128 on (thing_bytes in plain.blood)
+  out.kind = vec4u(u32(surface.z) & 3u, max(u32(surface.w) & 31u, select(0u, u32(max(-uv.x - 1.0, 0.0)), uv.y < -0.5)), u32(surface.z) >> 2u, (u32(surface.w) >> 5u) & 3u);
   out.side_x = a / long.x;
   out.side_y = b / long.y;
   out.side_z = d / long.z;
+  // mask corner
   return out;
 }
 
@@ -105,24 +122,26 @@ fn worn(p: Point, n: vec3f) -> vec3f {
 // Light from everywhere. Package sun gives it for the plain sky; here it takes the sky's own colour more, so that shade is
 // cool beside warm sunlight, and what is smooth mirrors all that is really there (around.wgsl).
 fn from_everywhere(s: Surface, view: vec3f) -> vec3f {
+  // part: light from around => return s.albedo * 0.1;
   let bright = dot(frame.sky.rgb, vec3f(0.3, 0.5, 0.2));
   let cool = min(mix(vec3f(1.0), frame.sky.rgb / max(bright, 0.004), 0.62), vec3f(1.9));
   let r = reflect(-view, s.normal);
   var q = r.xz / (abs(r.x) + abs(r.y) + abs(r.z));
   if (r.y < 0.0) { q = (1.0 - abs(q.yx)) * select(vec2f(-1.0), vec2f(1.0), q >= vec2f(0.0)); }
   let there = textureSampleLevel(around, soft_, q * 0.5 + 0.5, s.roughness * (f32(textureNumLevels(around)) - 1.5)).rgb * (1.0 - mirrored.a) + mirrored.rgb * mirrored.a;
-  let known = select(sun.ambient_down.rgb, sky_color(r), r.y > 0.0);
   let f0 = mix(vec3f(0.04), s.albedo, s.metallic);
   let f = f0 + (max(vec3f(1.0 - s.roughness), f0) - f0) * pow(1.0 - saturate(dot(s.normal, view)), 5.0);
-  // the package mixes its mirror with the light around by the roughness; ours stays sharper for longer
+  // The actual reflection already contains the sky or the game's reflection map.
+  // Mixing a second sky in and taking it away after tinting leaves blue on metal.
   let rough = s.roughness;
-  var better = there * (1.0 - rough * rough) - known * (1.0 - rough) + ambient_from(s.normal) * (rough * rough - rough);
-  if (frame.sky.w > 0.0) {
-    // when mirrors show the game's reflection picture, take away the cooled sky that ambient_light added
-    let take = mix(vec3f(1.0), cool, frame.sky.w);
-    better = there * (1.0 - rough * rough) - known * take * (1.0 - rough) + ambient_from(s.normal) * (rough * rough - rough * take);
-  }
-  return max(ambient_light(s, view) * cool + better * f * s.occlusion * (1.0 - 0.5 * rough), vec3f(0.0));
+  let diffuse = ambient_from(s.normal);
+  let mirror = mix(there, diffuse, rough * rough);
+  // Same bounce in hollows as ambient_light in package sun.
+  let ao = vec3f(s.occlusion);
+  let bounce = max(ao, ((ao * (2.0404 * s.albedo - 0.3324) + (-4.7951 * s.albedo + 0.6417)) * ao + (2.7552 * s.albedo + 0.6903)) * ao);
+  let paint = (1.0 - f) * (1.0 - s.metallic) * s.albedo * diffuse * bounce * cool;
+  return max(paint + mirror * f * s.occlusion * (1.0 - 0.5 * rough), vec3f(0.0));
+  // end: light from around
 }
 
 // A side of a lamp's maps is this much narrower than a quarter of the way round, so that a look past its edge still finds something.
@@ -168,9 +187,11 @@ fn lit(s: Surface, even: vec4f, view: vec3f, place: vec3f, shade: f32, flat_: ve
   var glint = vec3f(0.0);
   var bare = s;
   bare.albedo = s.albedo * s.metallic;
+  // part: lamps => var lamps = vec3f(0.0);
   for (var i = 0u; i < u32(frame.nebula.w); i++) {
     let lamp = frame.lamps[i * 2u];
     let way = lamp.xyz - place;
+    if (dot(way, way) >= lamp.w * lamp.w) { continue; }
     let far = length(way);
     // it ends softly at its reach
     let left = clamp(1.0 - pow(far / lamp.w, 4.0), 0.0, 1.0);
@@ -194,13 +215,28 @@ fn lit(s: Surface, even: vec4f, view: vec3f, place: vec3f, shade: f32, flat_: ve
   given /= 1.0 + max(given.r, max(given.g, given.b)) / 0.34;
   glint /= 1.0 + max(glint.r, max(glint.g, glint.b)) / 2.5;
   let lamps = s.albedo * (1.0 - s.metallic) * given * mix(1.0, s.occlusion, 0.7) + glint;
+  // end: lamps
   return direct_light(s, view, sun.to_sun.xyz, sun.sun_light.rgb * shade) + from_everywhere(s, view) + lamps;
 }
 
-@fragment fn fs(p: Point) -> @location(0) vec4f {
-  // under the floor nothing shows in the mirror
+// Points are thrown away last, after everything is worked out: with a loop after a discard Safari can make NaN of what the shader
+// gives, which shows as bright dots. A hole in a cutout comes back with a negative alpha.
+@fragment fn fs(incoming: Point, @builtin(front_facing) front_face: bool) -> @location(0) vec4f {
+  var p = incoming;
+  if (p.face < 2u && front_face == (p.face == 1u)) { p.normal = -p.normal; }
+  let light = light_at(p);
+  if (hidden(p) || light.a < 0.0) { discard; }
+  return light;
+}
+
+// under the floor nothing shows in the mirror
+fn hidden(p: Point) -> bool {
+  if (frame.wet.z > 1.5) { return p.place.y < frame.wet.x + 0.004; }
+  return (p.kind.w & 2u) != 0u && opens_here(p.place, p.at.xy);
+}
+
+fn light_at(p: Point) -> vec4f {
   let in_mirror = frame.wet.z > 1.5;
-  if (in_mirror && p.place.y < frame.wet.x + 0.004) { discard; }
   let across = dpdx(p.place); let down = dpdy(p.place);
   // what is finer than a pixel would only flicker
   let within_right = dpdx(p.within); let within_down = dpdy(p.within);
@@ -224,9 +260,9 @@ fn lit(s: Surface, even: vec4f, view: vec3f, place: vec3f, shade: f32, flat_: ve
     let b = cross(n, t);
     n = normalize(t * bump.x + b * select(-1.0, 1.0, dot(b, top) > 0.0) * bump.y + n * max(bump.z, 0.05));
   }
-  if (p.kind.x != 0u) { n = worn(p, n); }
+  if (p.kind.x == BOX || p.kind.x == CYLINDER) { n = worn(p, n); }
   // what it is made of. Whatever brings normals of its own has said that already
-  let painted_on = textureDimensions(normal_picture).x > 1u;
+  let painted_on = PAINTED || textureDimensions(normal_picture).x > 1u;
   // places in a picture may be below 0 too, and then they say nothing about what it is made of
   let kind = select(p.kind.y, 0u, max(max(textureDimensions(color_picture).x, textureDimensions(surface_picture).x), textureDimensions(glow_picture).x) > 1u);
   let side = vec3f(dot(n, p.side_x), dot(n, p.side_y), dot(n, p.side_z));
@@ -241,6 +277,7 @@ fn lit(s: Surface, even: vec4f, view: vec3f, place: vec3f, shade: f32, flat_: ve
   let picture_of = frame.laid[min(kind, 15u)];
   let is_laid = !painted_on && picture_of.x > 0.0;
   var lean = vec3f(0.0);
+  // part: surface patterns =>
   if (is_laid) {
     let here = p.within + select(vec3f(0.0), three(vec3i(i32(p.kind.z), 11, 5)) * 8.0, p.kind.z > 0u);
     let on = laid_on(i32(picture_of.x) - 1, picture_of.y, here, within_right, within_down, side, frame.right.w > 0.0);
@@ -252,7 +289,8 @@ fn lit(s: Surface, even: vec4f, view: vec3f, place: vec3f, shade: f32, flat_: ve
     made.rough = on.rough - 0.6 + 0.4 * (1.0 - on.open);
     made.metal = select(1.0, on.metal, kind == METAL || kind == RUST);
     lean = on.lean;
-  } else if (!painted_on) { made = made_of(kind, p.within, side, long, select(1.0, h.y - p.within.y, p.kind.x != 0u), near, fine, frame.right.w > 0.0); }
+  } else if (!painted_on) { made = made_of(kind, p.within, side, long, select(1.0, h.y - p.within.y, p.kind.x == BOX || p.kind.x == CYLINDER), near, fine, frame.right.w > 0.0); }
+  // end: surface patterns
   // a step from one pixel to the next can't be steeper than this, or edges of things would sparkle
   let most = pixel * 0.7;
   // smooth paint and glass have no grain to see
@@ -265,6 +303,9 @@ fn lit(s: Surface, even: vec4f, view: vec3f, place: vec3f, shade: f32, flat_: ve
   if (is_laid) { n = normalize(n + p.side_x * lean.x + p.side_y * lean.y + p.side_z * lean.z); }
   else if (!painted_on && frame.right.w > 0.0) { n = bumped(n, across, down, by_x, by_y); }
 
+  // the last slope is taken, and the lamps needn't be worked out for what is thrown away
+  // mask test
+  if (hidden(p)) { return vec4f(0.0); }
   var s: Surface;
   s.albedo = p.color * paint.rgb;
   s.roughness = clamp(p.surface.x * more.g, 0.045, 1.0);
@@ -283,6 +324,7 @@ fn lit(s: Surface, even: vec4f, view: vec3f, place: vec3f, shade: f32, flat_: ve
 
   // the mirror's eye is as far below the floor as the camera is above it
   let view = normalize(vec3f(0.0, select(0.0, 2.0 * frame.wet.x, in_mirror), 0.0) - p.place);
+  // part: wet floor shading =>
   if (frame.wet.y > 0.0 && !in_mirror && abs(p.place.y - frame.wet.x) < 0.03 && normalize(p.normal).y > 0.95) {
     // water stands where the floor is lowest, and in soft spots a few steps wide
     let ground = (p.place + sun.eye.xyz) * vec3f(1.0, 0.0, 1.0);
@@ -302,13 +344,31 @@ fn lit(s: Surface, even: vec4f, view: vec3f, place: vec3f, shade: f32, flat_: ve
       mirrored = vec4f(textureSampleLevel(in_floor, soft_, there, sqrt(max(s.roughness - 0.045, 0.0)) * (frame.wet.w + 1.5)).rgb, 1.0);
     }
   }
+  // end: wet floor shading
+  // A joint can stretch the skin around a bend until its normal faces away.
+  // Only repair those pixels. Leave ordinary grazing highlights alone.
+  if (p.kind.x == SKIN && dot(s.normal, view) < 0.0) {
+    // A flat sheet seen from behind is no fold. Compare the interpolated
+    // normal with the triangle itself, independent of winding.
+    let axis = cross(across, down);
+    let aligned = dot(axis, normalize(p.normal));
+    let fold = 1.0 - smoothstep(0.80, 0.99, aligned * aligned / max(dot(axis, axis), 1e-30));
+    let facing = smoothstep(-1.0, -0.90, dot(s.normal, view));
+    let fixed = normalize(s.normal + view * (0.10 - dot(s.normal, view)));
+    s.normal = normalize(mix(s.normal, fixed, fold * facing));
+  }
   let shine_of_its_own = p.glow * shine.rgb;
   // the way out of the triangle itself, or the bent edges would shade themselves
   let flat_ = normalize(p.normal);
   // without a sun, as in a closed hall by night, nothing has to be looked up
-  var shade = f32(p.kind.w);
-  if (p.kind.w == 0u && any(sun.sun_light.rgb > vec3f(0.0))) { shade = sun_shadow(p.place, flat_, p.at.xy); }
-  let turn = select(dither(p.at.xy) * 6.2831853, -1.0, p.kind.w == 1u);
+  let unshaded = p.kind.w & 1u;
+  var shade = f32(unshaded);
+  // A leaf also takes light from behind. Use the final slope, including any puddle.
+  let faces_sun = kind == LEAF || dot(s.normal, sun.to_sun.xyz) > -0.24 * s.soft;
+  // part: sun shadow sampling => shade = 1.0;
+  if (faces_sun && unshaded == 0u && any(sun.sun_light.rgb > vec3f(0.0))) { shade = sun_shadow(p.place, flat_, p.at.xy); }
+  // end: sun shadow sampling
+  let turn = select(dither(p.at.xy) * 6.2831853, -1.0, unshaded == 1u);
   if (p.surface.y < 0.0) {
     // the tint darkens what is behind it more than it shines itself, or the pane would look like milk
     // glass: its colour covers a part of what is behind it, and what it mirrors lies on top, most at a flat angle

@@ -151,13 +151,18 @@ fn stars_on(way: vec3f, many: f32, part: f32, bright: f32, which: i32) -> vec3f 
 // What one sees that way when nothing is before it. Stars are finer than a mirror shows.
 fn heavens(way: vec3f, with_stars: bool) -> vec3f {
   var light: vec3f;
-  if (frame.more.x > 0.0) { light = sky_light(way); } else { light = day_sky(way); }
+  let night = smoothstep(0.0, 0.25, frame.more.x);
+  if (frame.more.x <= 0.0) { light = day_sky(way); }
+  else if (frame.more.x >= 0.25) { light = sky_light(way); }
+  else { light = mix(day_sky(way), sky_light(way), night); }
   if (frame.tone.w > 0.0) { light = with_nebula(light, way, frame.tone.w); }
   if (frame.more.x > 0.0 && with_stars) {
     let part = frame.more.x;
     light += stars_on(way, 420.0, part * 0.10, 0.35, 0) + stars_on(way, 170.0, part * 0.07, 1.3, 1) + stars_on(way, 48.0, part * 0.035, 7.0, 2);
   }
-  if (frame.tone.z > 0.0 && frame.more.x <= 0.0) { light = with_streaks(light, way, smoothstep(0.0, 0.22, frame.tone.z)); }
+  if (frame.tone.z > 0.0 && frame.more.x < 0.25) {
+    light = with_streaks(light, way, smoothstep(0.0, 0.22, frame.tone.z) * (1.0 - night));
+  }
   if (frame.tone.z > 0.0) { light = with_clouds(light, way, frame.tone.z); }
   return light;
 }

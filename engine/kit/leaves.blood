@@ -184,7 +184,7 @@ pub fn ivy_along(mut m: Mesh, path: [Vec3], out: [Vec3], leaf: Leaf, seed: u64) 
 pub fn tuft(mut m: Mesh, mut r: std.rand.Rng, at: Vec3, high: f32, blades: u32, color: Color, dry: Color) {
     if !(high.is_finite() && high > 0.0 && at.is_finite()) { return }
     let high = high.min(100.0)
-    for _ in 0..std.num.min(blades, MOST_BLADES) {
+    for blade in 0..std.num.min(blades, MOST_BLADES) {
         let a = r.range_f32(0.0, std.f32.TAU)
         let lean = r.range_f32(0.15, 0.85)
         let long = high * r.range_f32(0.55, 1.15)
@@ -202,6 +202,10 @@ pub fn tuft(mut m: Mesh, mut r: std.rand.Rng, at: Vec3, high: f32, blades: u32, 
             let (p, q) = (m.painted(root.minus(w), n, light.times(0.45)), m.painted(root.plus(w), n, light.times(0.45)))
             let (u, v) = (m.painted(knee.plus(w.times(0.75)), n, light), m.painted(knee.minus(w.times(0.75)), n, light))
             let t = m.painted(tip, n, light.times(1.2))
+            // for a thing with `sway`: each blade by itself, most at its tip
+            for i in [p, q] { m.blown(i, 0.0, 0.0, blade, 0.0) }
+            for i in [u, v] { m.blown(i, 0.42, 0.3, blade, 0.0) }
+            m.blown(t, 1.0, 0.9, blade, 0.3)
             m.join(p, q, u)
             m.join(p, u, v)
             m.join(v, u, t)

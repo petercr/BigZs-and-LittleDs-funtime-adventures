@@ -55,6 +55,7 @@ fn sunny(place: vec3f) -> f32 {
   let deep = min(min(textureLoad(depth_picture, min(at, last), 0), textureLoad(depth_picture, min(at + vec2i(1, 0), last), 0)),
                  min(textureLoad(depth_picture, min(at + vec2i(0, 1), last), 0), textureLoad(depth_picture, min(at + vec2i(1, 1), last), 0)));
   let ahead = min(frame.matrix[3].z / max(deep, 0.0000001), 60000.0);
+  // part: light beams => return vec4f(0.0, 0.0, 0.0, ahead);
   let long = length(p.way);
   let far = min(ahead * long, frame.beams.y);
   let looks = i32(frame.beams.z);
@@ -75,4 +76,5 @@ fn sunny(place: vec3f) -> f32 {
   let c = dot(way, sun.to_sun.xyz);
   let thrown = 0.0635 / pow(1.2025 - 0.9 * c, 1.5) + 0.02;
   return vec4f(sun.sun_light.rgb * (sum / f32(looks) * far * frame.beams.x * thrown), ahead);
+  // end: light beams
 }

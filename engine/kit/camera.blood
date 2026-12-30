@@ -16,8 +16,8 @@ pub struct Camera {
     /// Both one metre long, and square to each other.
     pub ahead: Vec3 = AHEAD
     pub up: Vec3 = UP
-    /// The angle from the picture's bottom to its top, in radians: `kit.degrees(50.0)`. Only `kit.camera` and `Follow` take
-    /// degrees.
+    /// The angle from the picture's bottom to its top, in radians: `kit.degrees(50.0)`. Only `kit.camera`, `Follow`,
+    /// `FirstPerson` and `ShotKey` take degrees.
     pub lens: f32 = 0.87266463
     /// Nothing nearer than this is drawn, metres.
     pub near: f32 = 0.1

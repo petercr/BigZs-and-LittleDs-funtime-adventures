@@ -19,7 +19,9 @@ struct Spot {
 fn on_screen(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c < vec3f(0.0031308)); }
 
 @fragment fn fs(p: Spot) -> @location(0) vec4f {
+  // part: glow composite => let around = vec3f(0.0);
   let around = textureSampleLevel(glow, smooth_, p.uv, 0.0).rgb * frame.tone.y;
+  // end: glow composite
   // a little darker towards the corners, so that the eye stays in the middle
   let off = p.uv - 0.5;
   let gain = frame.tone.x * (1.0 - 0.45 * dot(off, off));
@@ -28,16 +30,10 @@ fn on_screen(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1.0 / 2.4))
   let pixel = fwidth(p.uv);
   let apart = pixel * select(0.0, 0.25, pixel.x * frame.size.x > 1.1);
   var c = vec3f(0.0);
-  if (pixel.x * frame.size.x < 0.95) {
-    // worked out smaller than the screen: what is stretched gets its edges back
-    let one = frame.size.zw;
-    let mid = min(textureSampleLevel(light, smooth_, p.uv, 0.0).rgb, vec3f(60000.0));
-    var beside = vec3f(0.0);
-    for (var i = 0; i < 4; i++) {
-      let o = vec2f(f32(i32(i == 0) - i32(i == 1)), f32(i32(i == 2) - i32(i == 3)));
-      beside += min(textureSampleLevel(light, smooth_, p.uv + one * o, 0.0).rgb, vec3f(60000.0)) * 0.25;
-    }
-    c = 4.0 * toned(clamp((sharpened(mid, beside, 0.35) + around) * gain, vec3f(0.0), vec3f(60000.0)), frame.up.w);
+  if (pixel.x * frame.size.x <= 1.1) {
+    // All four samples coincide. Restore contrast later using the edge pass's neighbours.
+    let light_here = textureSampleLevel(light, smooth_, p.uv, 0.0).rgb;
+    c = 4.0 * toned(clamp((light_here + around) * gain, vec3f(0.0), vec3f(60000.0)), frame.up.w);
   } else {
     for (var y = -1.0; y < 2.0; y += 2.0) {
       for (var x = -1.0; x < 2.0; x += 2.0) {
@@ -49,5 +45,7 @@ fn on_screen(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1.0 / 2.4))
   // half a step of the screen's 256, in a fixed pattern, or wide skies show bands
   let at = vec2u(p.at.xy);
   let grain = f32(((at.x * 7u + at.y * 11u + (at.x ^ at.y) * 5u) & 15u)) / 16.0 - 0.47;
-  return vec4f(s + grain / 255.0, dot(s, vec3f(0.299, 0.587, 0.114)));
+  // For enlarged pictures the grain comes after sharpening instead.
+  let enlarged = frame.size.y < round(1.0 / pixel.y);
+  return vec4f(s + select(grain / 255.0, 0.0, enlarged), dot(s, vec3f(0.299, 0.587, 0.114)));
 }

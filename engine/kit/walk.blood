@@ -81,7 +81,10 @@ priv fn later(steps: u32) -> u32 { if steps < LONG_AGO { steps + 1 } else { LONG
 
 /// Where a point goes that is carried along by a solid which moves and turns from `old` to `new`.
 pub fn carried(point: Vec3, old: Solid, new: Solid) -> Vec3 {
-    point.minus(old.middle).turned(new.yaw - old.yaw).plus(new.middle)
+    if upright(old) && upright(new) { return point.minus(old.middle).turned(new.yaw - old.yaw).plus(new.middle) }
+    // there and back again would be a step by rounding, for somebody who only stands there
+    if old.turn == new.turn && old.yaw == new.yaw { return point.plus(new.middle.minus(old.middle)) }
+    shows(new, sees(old, point.minus(old.middle))).plus(new.middle)
 }
 
 /// Somebody who walks about in a list of solids. For collisions a ball that stands on `at`: it slips round corners, and
@@ -100,6 +103,9 @@ pub struct Walker {
     pub stands_on: Option<u64> = .None
     /// Whether it touched something that isn't ground in this step.
     pub bumped: bool = false
+    /// The surface underfoot, including ground made of triangles.
+    pub ground_surface: Surface = Surface {}
+    priv standing_static: bool = false
     priv ground: Solid = Solid { form: Form.Ball { radius: 0.0 }, middle: Vec3 {} }
 }
 
@@ -119,35 +125,55 @@ priv const DOWN: Vec3 = Vec3 { x: 0.0, y: -1.0, z: 0.0 }
 
 /// One step. Move the solids first, then the walker.
 pub fn Walker.step(mut w: Walker, want: Vec3, pressed: bool, held: bool, solids: [Solid]) {
+    w.step_on(want, pressed, held, solids, EmptyGround {})
+}
+
+/// As step, with static ground too. Triangle numbers in stands_on start after the last solid.
+pub fn Walker.step_on<G: Ground>(mut w: Walker, want: Vec3, pressed: bool, held: bool, solids: [Solid], land: G) {
     let radius = long(w.radius)
     let s = Slid { middle: w.at.plus(UP.times(radius)), velocity: w.steer.velocity, ground: .None, bumped: false }
     if w.stands_on is .Some(i) {
-        if i < solids.len() { glide(mut s, .None, radius, carried(w.at, w.ground, solids[i]).minus(w.at), solids, .Some(i)) }
+        if !w.standing_static && i < solids.len() { glide(land, mut s, .None, radius, carried(w.at, w.ground, solids[i]).minus(w.at), solids, .Some(i)) }
     }
     w.steer.velocity = s.velocity
+    // Only this step. Changing ground must never change the walker's own grip.
+    let own = w.steer.grip
+    if w.stands_on is .Some(i) {
+        if w.standing_static || i < solids.len() {
+            let g = if w.standing_static { w.ground_surface.grip } else { solids[i].surface.grip }
+            if g != 1.0 { w.steer.grip = if g.is_finite() && g > 0.0 { own * g } else { 0.0 } }
+        }
+    }
     let go = w.steer.step(want, pressed, held, w.stands_on.is_some())
+    w.steer.grip = own
     let falls = w.steer.velocity.y
     s.velocity = w.steer.velocity
     s.ground = .None
-    free(mut s, radius, solids)
-    let slope: Option<Vec3> = if w.stands_on.is_some() && !w.steer.jumped { settle(mut s, radius, radius * 0.5, solids) } else { .None }
+    free(land, mut s, radius, solids)
+    let slope: Option<Vec3> = if w.stands_on.is_some() && !w.steer.jumped { settle(land, mut s, radius, radius * 0.5, solids) } else { .None }
     if slope.is_some() {
         // along the ground, and then down to it again: over the top of a hill, down a step
         let from = s.middle.y
         s.velocity.y = 0.0
-        glide(mut s, slope, radius, go.level(), solids, .None)
-        if settle(mut s, radius, (s.middle.y - from).max(0.0) + radius * 0.5, solids).is_none() {
+        glide(land, mut s, slope, radius, go.level(), solids, .None)
+        if settle(land, mut s, radius, (s.middle.y - from).max(0.0) + radius * 0.5, solids).is_none() {
             s.velocity.y = falls
-            glide(mut s, .None, radius, vec3(0.0, go.y, 0.0), solids, .None)
+            glide(land, mut s, .None, radius, vec3(0.0, go.y, 0.0), solids, .None)
         }
     } else {
         let from = s.middle.y
-        glide(mut s, .None, radius, go, solids, .None)
+        glide(land, mut s, .None, radius, go, solids, .None)
         if s.ground.is_some() {
-            let _ = settle(mut s, radius, radius * 0.5, solids)
+            let _ = settle(land, mut s, radius, radius * 0.5, solids)
         } else if s.bumped && falls < 0.0 && s.middle.y > from + go.y * 0.05 {
             // held from two sides, as in a gap that is a little too narrow: that is standing, too
-            if first_met(s.middle, radius, DOWN, 0.01, solids, .None) is .Some(h) { s.ground = .Some(h.which) ; s.velocity.y = 0.0 }
+            if meet_land(land, s.middle, radius, DOWN, 0.01, solids, .None) is .Some(h) {
+                // Running into one steep slope cannot renew a jump. A second face must hold us there.
+                if (h.which < solids.len() && upright(solids[h.which])) || meet_land(land, s.middle, radius, DOWN, 0.01, solids, .Some(h.which)).is_some() {
+                    s.ground = .Some(h.which)
+                    s.velocity.y = 0.0
+                }
+            }
         }
     }
     w.at = s.middle.minus(UP.times(radius))
@@ -155,7 +181,17 @@ pub fn Walker.step(mut w: Walker, want: Vec3, pressed: bool, held: bool, solids:
     w.bumped = s.bumped
     // who has just jumped off isn't standing, even while still touching
     w.stands_on = if s.velocity.y > 0.0 { .None } else { s.ground }
-    if w.stands_on is .Some(i) { w.ground = solids[i] }
+    w.standing_static = false
+    w.ground_surface = Surface {}
+    if w.stands_on is .Some(i) {
+        if i < solids.len() {
+            w.ground = solids[i]
+            w.ground_surface = solids[i].surface
+        } else {
+            w.standing_static = true
+            w.ground_surface = land.material(i - solids.len())
+        }
+    }
 }
 
 @derive(Copy, Eq, Show)
@@ -170,9 +206,14 @@ pub struct Slid {
 /// Moves a ball by `go`, out of everything that overlaps it, and along the surface of what it meets. Its whole way is
 /// looked at, so it passes through nothing, however thin and however fast.
 pub fn slide(middle: Vec3, radius: f32, go: Vec3, velocity: Vec3, solids: [Solid]) -> Slid {
+    slide_on(middle, radius, go, velocity, solids, EmptyGround {})
+}
+
+/// Like slide, with a static mesh or heightfield as well.
+pub fn slide_on<G: Ground>(middle: Vec3, radius: f32, go: Vec3, velocity: Vec3, solids: [Solid], land: G) -> Slid {
     let s = Slid { middle, velocity, ground: .None, bumped: false }
-    free(mut s, long(radius), solids)
-    glide(mut s, .None, long(radius), go, solids, .None)
+    free(land, mut s, long(radius), solids)
+    glide(land, mut s, .None, long(radius), go, solids, .None)
     s
 }
 
@@ -184,8 +225,10 @@ priv fn is_ground(s: Solid, at: Vec3, normal: Vec3) -> bool {
 }
 
 /// What a touch does to the speed. Says whether it is ground now.
-priv fn touch(mut s: Slid, h: Hit, solids: [Solid]) -> bool {
-    let ground = is_ground(solids[h.which], h.at, h.normal)
+priv fn touch<G: Ground>(land: G, mut s: Slid, h: Hit, solids: [Solid]) -> bool {
+    let ground = if h.which < solids.len() { is_ground(solids[h.which], h.at, h.normal) } else {
+        walkable_face(h.normal, land.face_up(h.which - solids.len()))
+    }
     if ground && s.velocity.y <= 0.0 {
         s.ground = .Some(h.which)
         s.velocity.y = 0.0
@@ -202,9 +245,11 @@ priv fn touch(mut s: Slid, h: Hit, solids: [Solid]) -> bool {
 /// The same way over the ground, as steep as the ground is.
 priv fn along(way: Vec3, slope: Vec3) -> Vec3 { vec3(way.x, -(way.x * slope.x + way.z * slope.z) / slope.y, way.z) }
 
+priv fn leans(s: Solid) -> bool { !upright(s) || s.form is .Capsule { .. } }
+
 /// Goes from touch to touch and turns the rest of the way along what is there. `slope`: the normal of the ground it
 /// walks on; then its way follows the ground, and everything steep is a wall. `but`: this one doesn't count.
-priv fn glide(mut s: Slid, slope: Option<Vec3>, radius: f32, go: Vec3, solids: [Solid], but: Option<u64>) {
+priv fn glide<G: Ground>(land: G, mut s: Slid, slope: Option<Vec3>, radius: f32, go: Vec3, solids: [Solid], but: Option<u64>) {
     // no place at all is told of by the picture and the numbers; standing still would hide it
     if !go.is_finite() { s.middle = s.middle.plus(go) ; return }
     let floor = slope
@@ -214,22 +259,40 @@ priv fn glide(mut s: Slid, slope: Option<Vec3>, radius: f32, go: Vec3, solids: [
         let most = rest.length()
         if !(most > 0.000001) { return }
         let way = rest.times(1.0 / most)
-        let .Some(h) = first_met(s.middle, radius, way, most, solids, but) else {
+        let .Some(h) = meet_land(land, s.middle, radius, way, most, solids, but) else {
             s.middle = s.middle.plus(rest)
             return
         }
         s.middle = s.middle.plus(way.times(h.far))
         rest = way.times(most - h.far)
-        if touch(mut s, h, solids) {
+        let incoming = s.velocity
+        if touch(land, mut s, h, solids) {
             floor = .Some(h.normal)
             rest = along(rest, h.normal)
             continue
         }
-        let wall = if floor.is_some() { h.normal.level().unit_or(h.normal) } else { h.normal }
+        let wall = h.normal
+        if floor is .Some(n) {
+            let tilted = h.which >= solids.len() || leans(solids[h.which]) || (if s.ground is .Some(g) { g >= solids.len() || leans(solids[g]) } else { false })
+            // Along a slope a step in x or z changes height too. Take that into account
+            // when finding which level steps lead out of a leaning wall or a ceiling.
+            if tilted {
+                wall = h.normal.level().minus(n.level().times(h.normal.y / n.y)).unit()
+                if wall == (Vec3 {}) { return }
+                // Speed on ground is horizontal too. A 3D rebound would send the walker off the wall every other step.
+                s.velocity = incoming.minus(wall.times(incoming.dot(wall).min(0.0)))
+            } else { wall = h.normal.level().unit_or(h.normal) }
+        }
         if floor.is_some() { rest = rest.level() }
         let before = rest
         // twice, because on a long way even the rounding is long
         for _ in 0..2u32 { rest = rest.minus(wall.times(rest.dot(wall).min(0.0))) }
+        // A push against a steep face in the air cannot lift us higher than the jump.
+        if floor.is_none() && (h.which >= solids.len() || !upright(solids[h.which])) && wall.y > 0.0 && wall.y <= GROUND_NORMAL && rest.y > before.y.max(0.0) {
+            rest.y = before.y.max(0.0)
+            let out = wall.level()
+            rest = rest.minus(out.times(rest.dot(wall) / out.dot(out)))
+        }
         for other in walls {
             if rest.dot(other) >= -0.00001 * most { continue }
             // between two walls there is only the way along their corner, and on the ground none
@@ -244,32 +307,47 @@ priv fn glide(mut s: Slid, slope: Option<Vec3>, radius: f32, go: Vec3, solids: [
 
 /// Out of what has moved into the ball, or where it was put. The deepest first; parting from it may already part from the
 /// others. Its middle isn't pushed through anything else on the way.
-priv fn free(mut s: Slid, radius: f32, solids: [Solid]) {
+priv fn free<G: Ground>(land: G, mut s: Slid, radius: f32, solids: [Solid]) {
     for _ in 0..8u32 {
         let deepest: Option<(u64, Push)> = .None
         let deep = ROUNDING
+        let reach = reach_of(s.middle, DOWN, 0.0, radius)
         for i in 0..solids.len() {
+            if outside(solids[i], s.middle, reach) { continue }
             if solids[i].push_out(s.middle, radius) is .Some(p) {
                 if p.deep > deep { deep = p.deep ; deepest = .Some((i, p)) }
             }
         }
+        let q = GroundQuery { r: Ray { from: s.middle, way: Vec3 {} }, radius, limit: 0.0, overlap: true }
+        land.trace(mut q)
+        if q.best is .Some(h) {
+            if -h.far > deep { deepest = .Some((solids.len() + h.which, Push { deep: -h.far, way: h.normal, at: h.at })) }
+        }
         let .Some(hit) = deepest else { return }
         let (which, push) = hit
-        let room = if first_met(s.middle, radius * 0.5, push.way, push.deep, solids, .Some(which)) is .Some(h) { h.far } else { push.deep }
+        let room = if meet_land(land, s.middle, radius * 0.5, push.way, push.deep, solids, .Some(which)) is .Some(h) { h.far } else { push.deep }
         s.middle = s.middle.plus(push.way.times(room))
-        let _ = touch(mut s, Hit { far: 0.0, at: push.at, normal: push.way, which }, solids)
+        let _ = touch(land, mut s, Hit { far: 0.0, at: push.at, normal: push.way, which }, solids)
     }
 }
 
 /// Down to the ground, if there is some within `reach`. Gives its normal.
-priv fn settle(mut s: Slid, radius: f32, reach: f32, solids: [Solid]) -> Option<Vec3> {
+priv fn settle<G: Ground>(land: G, mut s: Slid, radius: f32, reach: f32, solids: [Solid]) -> Option<Vec3> {
     s.ground = .None
     let ground: Option<Hit> = .None
     let (low, wall) = (reach, reach)
+    let span = reach_of(s.middle, DOWN, reach, radius)
     for i in 0..solids.len() {
+        if outside(solids[i], s.middle, span) { continue }
         if meets(solids[i], s.middle, radius, DOWN, low) is .Some(h) {
             if !is_ground(solids[i], h.at, h.normal) { wall = wall.min(h.far) } else if h.far < low || ground.is_none() { low = h.far ; ground = .Some(Hit { which: i, ..h }) }
         }
+    }
+    let q = GroundQuery { r: Ray { from: s.middle, way: DOWN }, radius, limit: low, reach, settling: true }
+    land.trace(mut q)
+    wall = wall.min(q.wall)
+    if q.best is .Some(t) {
+        if t.far < low || ground.is_none() { ground = .Some(Hit { which: solids.len() + t.which, ..t }) }
     }
     let .Some(h) = ground else { return .None }
     // something steep in between holds it up there
@@ -277,4 +355,24 @@ priv fn settle(mut s: Slid, radius: f32, reach: f32, solids: [Solid]) -> Option<
     s.middle.y -= h.far.min(wall)
     s.ground = .Some(h.which)
     .Some(h.normal)
+}
+
+priv struct EmptyGround {}
+impl Ground for EmptyGround {
+    fn trace(g: Self, mut q: GroundQuery) {}
+    fn material(g: Self, i: u64) -> Surface { Surface {} }
+    fn face_up(g: Self, i: u64) -> f32 { 0.0 }
+}
+
+/// Solids come before triangles at the same distance.
+priv fn meet_land<G: Ground>(land: G, from: Vec3, radius: f32, way: Vec3, most: f32, solids: [Solid], but: Option<u64>) -> Option<Hit> {
+    let best = first_met(from, radius, way, most, solids, but)
+    let limit = if best is .Some(h) { h.far } else { most }
+    let q = GroundQuery { r: Ray { from, way }, radius, limit, reach: most }
+    if but is .Some(i) { if i >= solids.len() { q.skip = .Some(i - solids.len()) } }
+    land.trace(mut q)
+    if q.best is .Some(h) {
+        if best.is_none() || h.far < limit { return .Some(Hit { which: solids.len() + h.which, ..h }) }
+    }
+    best
 }

@@ -215,21 +215,28 @@ pub fn Figure.bend(mut f: Figure, at: Joint, by: model.Quat) {
     if k == f.bends.len() { f.bends.push(Bend { joint, by: q }) } else { f.bends[k].by = q }
 }
 
-/// Changes the shape by a morph target of the file: a smile, closed eyes. `much`: 0 none of it, 1 all; it stays until it is set again. Every mesh that
-/// has a target of that name changes. False when none has. A clip that moves the same target doesn't count while this does.
-pub fn Figure.shape(mut f: Figure, b: Body, name: str, much: f32) -> bool {
-    if f.mark != b.mark || !much.is_finite() { return false }
-    let found = false
+/// Every slot in a pose whose morph target has this name, with its clamped weight, or none when no mesh has it or the weight is no number.
+fn Body.shape_slots(b: Body, name: str, much: f32) -> Option<(Vec<u64>, f32)> {
+    if !much.is_finite() { return .None }
+    let (out, x): (Vec<u64>, f32) = ([], std.f32.clamp(much, -4.0, 4.0))
     for n in b.model.nodes {
         let .Some(i) = n.mesh else { continue }
         for t in 0..b.model.meshes[i].morphs.len() {
-            if b.model.meshes[i].morphs[t].name != name { continue }
-            found = true
-            let (at, x) = (n.first_morph + t, std.f32.clamp(much, -4.0, 4.0))
-            if f.shapes.view_of().find_index({ s => s.0 == at }) is .Some(k) { f.shapes[k] = (at, x) } else { f.shapes.push((at, x)) }
+            if b.model.meshes[i].morphs[t].name == name { out.push(n.first_morph + t) }
         }
     }
-    found
+    if out.is_empty() { .None } else { .Some((out, x)) }
+}
+
+/// Changes the shape by a morph target of the file: a smile, closed eyes. `much`: 0 none of it, 1 all; it stays until it is set again. Every mesh that
+/// has a target of that name changes. False when none has. A clip that moves the same target doesn't count while this does.
+pub fn Figure.shape(mut f: Figure, b: Body, name: str, much: f32) -> bool {
+    if f.mark != b.mark { return false }
+    let .Some((slots, x)) = b.shape_slots(name, much) else { return false }
+    for at in slots {
+        if f.shapes.view_of().find_index({ s => s.0 == at }) is .Some(k) { f.shapes[k] = (at, x) } else { f.shapes.push((at, x)) }
+    }
+    true
 }
 /// Leaves all shapes to the clips again.
 pub fn Figure.unshape(mut f: Figure) { f.shapes.clear() }
@@ -320,10 +327,10 @@ priv fn Figure.wish(f: Figure, b: Body, a: Aim, own: model.Trs, above: model.Aff
 /// Its size, place and turn as they can be used, whatever was written there.
 fn Figure.sized(f: Figure) -> f32 { if f.size > 0.0 && f.size < 1000000.0 { f.size } else { 0.0 } }
 fn Figure.stood(f: Figure) -> model.Vec3 { if f.at.x.is_finite() && f.at.y.is_finite() && f.at.z.is_finite() { f.at } else { model.Vec3 {} } }
-priv fn Figure.turned(f: Figure) -> model.Quat { let l = f.turn.dot(f.turn) ; if l > 0.000001 && l < 1000000.0 { f.turn.normalized() } else { model.Quat {} } }
+fn Figure.turned(f: Figure) -> model.Quat { let l = f.turn.dot(f.turn) ; if l > 0.000001 && l < 1000000.0 { f.turn.normalized() } else { model.Quat {} } }
 
 /// Its front as it can be used, one long.
-priv fn Figure.fronts(f: Figure) -> model.Vec3 { let flat = model.Vec3 { x: f.front.x, y: 0.0, z: f.front.z } ; let l = flat.length() ; if l > 0.000001 && l < 1000000000.0 { flat.over(l) } else { FRONT } }
+fn Figure.fronts(f: Figure) -> model.Vec3 { let flat = model.Vec3 { x: f.front.x, y: 0.0, z: f.front.z } ; let l = flat.length() ; if l > 0.000001 && l < 1000000000.0 { flat.over(l) } else { FRONT } }
 
 /// The figure in the world.
 pub fn Figure.stands(f: Figure) -> model.Affine { let s = f.sized() ; model.Trs { move_by: f.stood(), turn: f.turned(), scale: model.Vec3 { x: s, y: s, z: s } }.to_affine() }

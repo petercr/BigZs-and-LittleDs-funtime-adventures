@@ -72,7 +72,7 @@ priv struct Face { node: u64, first: u32, verts: u32, start: u32, targets: u64 }
 /// A block of joints that a part of the mesh asks for: those of a skin, or the one node that a stiff mesh hangs on.
 @derive(Copy)
 priv enum Block { Skin(u64), Node(u64) }
-priv struct Kind { mark: u64, blocks: Vec<Block>, joints: u32, parts: Vec<Part>, faces: Vec<Face> }
+priv struct Kind { mark: u64, blocks: Vec<Block>, joints: u32, parts: Vec<Part>, faces: Vec<Face>, dropped_shapes: bool = false }
 
 /// So many targets show at once, and so many floats all targets of a crew may have: 64 MiB. What is more stays as it was made, without a word.
 priv const MOST_SHAPES: u64 = 8
@@ -89,6 +89,7 @@ pub struct Crew {
     priv kinds: Vec<Kind>
     /// What stands at the front of the buffer and stays: all targets, place and normal of each vertex in rows of four.
     priv still: Vec<f32>
+    priv still_limit: u64 = MOST_STILL
     priv fresh: bool
     /// Behind it, three rows of four for each joint of each figure, and its changed shapes among them.
     priv rows: Vec<f32>
@@ -185,7 +186,7 @@ pub fn Crew.add(mut w: Crew, b: Body, mut c: render.Commands) -> Option<u32> {
             // the same mesh on another node
             face = .Some(k.faces.len())
             k.faces.push(Face { node: i, first: corners, verts: n, start, targets: mesh.morphs.len() })
-        } else if mesh.morphs.len() > 0 && w.still.len() + mesh.morphs.len() * n.to_u64() * 8 <= MOST_STILL {
+        } else if mesh.morphs.len() > 0 && w.still.len() + mesh.morphs.len() * n.to_u64() * 8 <= w.still_limit {
             target_at[which] = .Some((w.still.len() / 4).to_u32())
             face = .Some(k.faces.len())
             k.faces.push(Face { node: i, first: corners, verts: n, start: (w.still.len() / 4).to_u32(), targets: mesh.morphs.len() })
@@ -193,6 +194,8 @@ pub fn Crew.add(mut w: Crew, b: Body, mut c: render.Commands) -> Option<u32> {
             // joints are counted in threes of rows, so they have to begin at one
             while w.still.len() % 12 != 0 { w.still.push(0.0) }
             w.fresh = true
+        } else if mesh.morphs.len() > 0 {
+            k.dropped_shapes = true
         }
         for v in mesh.verts { verts.push_u32_le(v.to_bits()) }
         for x in mesh.indices { indices.push_u32_le(x + corners) }
@@ -308,6 +311,8 @@ pub fn Crew.send(mut w: Crew, mut c: render.Commands) -> bool {
     grows
 }
 
+/// Whether any mesh of this kind had morph targets left out because all targets of the crew didn't fit in 64 MiB.
+pub fn Crew.dropped_shapes(w: Crew, kind: u32) -> bool { kind.to_u64() < w.kinds.len() && w.kinds[kind.to_u64()].dropped_shapes }
 /// The draws of this picture, after `send`.
 pub fn Crew.parts(w: Crew) -> [Part] from { w } { w.parts.view_of() }
 /// One that is another crew's, or of a time before the last `send`, may show the wrong thing or nothing, but asks for nothing that isn't there.

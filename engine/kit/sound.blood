@@ -9,6 +9,14 @@
 /// that is played, a sound that is held and an `.Own` that isn't there are silent, and `orc play` and `orc check` tell of them.
 namespace kit
 
+/// Mixer channels for balancing sound groups and protecting spoken dialogue.
+/// `.Sfx` is the default. `.Dialogue` is never cut off by other channels and ducks `.Music` and `.Ambient` while audible.
+@derive(Copy, Eq, Show)
+pub enum Channel { Sfx, Music, Dialogue, Ambient }
+pub fn Channel.name(c: Channel) -> str {
+    match c { .Sfx => "sfx", .Music => "music", .Dialogue => "dialogue", .Ambient => "ambient" }
+}
+
 @derive(Copy, Eq, Show)
 pub struct How {
     /// 0 silent to 1 as loud as it was made.
@@ -23,7 +31,13 @@ pub struct How {
 
 pub struct Sound {
     priv lines: str
+    priv body: str
     priv asked: u32
+    priv has_mix: bool
+    priv mix_sfx: f32
+    priv mix_music: f32
+    priv mix_dialogue: f32
+    priv mix_ambient: f32
     /// The game's own: their names, and whether they go on.
     priv own: Vec<(str, bool)>
 }
@@ -31,13 +45,48 @@ pub struct Sound {
 /// More in one step is a mistake in a loop, and nobody could tell them apart.
 priv const MOST_ASKED: u32 = 64
 
-pub fn Sound.new(about: About) -> Sound { Sound { lines: "", asked: 0, own: about.own_sounds() } }
+pub fn Sound.new(about: About) -> Sound {
+    Sound { lines: "", body: "", asked: 0, has_mix: false, mix_sfx: 1.0, mix_music: 1.0, mix_dialogue: 1.0, mix_ambient: 1.0, own: about.own_sounds() }
+}
 /// Before each step.
-fn Sound.clear(mut s: Sound) { s.lines = "" ; s.asked = 0 }
+fn Sound.clear(mut s: Sound) {
+    s.lines = "" ; s.body = "" ; s.asked = 0 ; s.has_mix = false
+    s.mix_sfx = 1.0 ; s.mix_music = 1.0 ; s.mix_dialogue = 1.0 ; s.mix_ambient = 1.0
+}
 /// Once, from its beginning to its end.
 pub fn Sound.play(mut s: Sound, what: Like, how: How) { s.ask("play", what, how) }
 /// A loop, in every step in which it is to be heard. Loudness and pitch may change with each.
 pub fn Sound.hold(mut s: Sound, what: Like, how: How) { s.ask("hold", what, how) }
+/// Loudness of a mixer channel for this step (0 silent to 1 full). A step that doesn't call it means 1.
+/// The last call for a channel in a step counts, and it does not count toward the 64-sound step limit.
+pub fn Sound.mix(mut s: Sound, channel: Channel, loud: f32) {
+    if !whole(loud) { s.push_line("wrong mix.${channel.name()} number\n") ; return }
+    let v = loud.clamp(0.0, 1.0)
+    if !s.has_mix && v == 1.0 { return }
+    if !s.has_mix { s.body = s.lines.clone() ; s.has_mix = true }
+    match channel {
+        .Sfx => s.mix_sfx = v
+        .Music => s.mix_music = v
+        .Dialogue => s.mix_dialogue = v
+        .Ambient => s.mix_ambient = v
+    }
+    s.rebuild()
+}
+
+priv fn add_num(mut out: str, x: f32, places: u8) { out.push(" ") ; std.text.push_f64_trimmed(mut out, x.to_f64(), places) }
+priv fn Sound.rebuild(mut s: Sound) {
+    s.lines = s.body.clone()
+    for (ch, loud) in [(Channel.Sfx, s.mix_sfx), (Channel.Music, s.mix_music), (Channel.Dialogue, s.mix_dialogue), (Channel.Ambient, s.mix_ambient)] {
+        if loud != 1.0 {
+            s.lines.push("mix ${ch.name()}")
+            add_num(mut s.lines, loud, 4)
+            s.lines.push("\n")
+        }
+    }
+}
+priv fn Sound.push_line(mut s: Sound, line: str) {
+    if s.has_mix { s.body.push(line) ; s.rebuild() } else { s.lines.push(line) }
+}
 
 priv fn Sound.ask(mut s: Sound, order: str, what: Like, how: How) {
     let (name, goes_on, none) = (what.name(), what.goes_on(), false)
@@ -47,22 +96,22 @@ priv fn Sound.ask(mut s: Sound, order: str, what: Like, how: How) {
         goes_on = !none && s.own[k.to_u64()].1
     }
     if s.asked >= MOST_ASKED {
-        if s.asked == MOST_ASKED { s.asked += 1 ; s.lines.push("wrong $name many\n") }
+        if s.asked == MOST_ASKED { s.asked += 1 ; s.push_line("wrong $name many\n") }
         return
     }
     s.asked += 1
-    if none { s.lines.push("wrong $name none\n") ; return }
+    if none { s.push_line("wrong $name none\n") ; return }
     let at = how.at ?? Vec3 {}
     // lines for the tools, which name the step; the page passes them over
-    if goes_on != (order == "hold") { s.lines.push("wrong $name $order\n") ; return }
-    if !(whole(how.loud) && whole(how.pitch) && whole(how.reach) && whole3(at)) { s.lines.push("wrong $name number\n") ; return }
-    s.lines.push("$order $name")
-    s.add(how.loud.clamp(0.0, 1.0), 4)
-    s.add(how.pitch.clamp(0.1, 4.0), 4)
-    if how.at is .Some(_) { for x in [at.x, at.y, at.z, how.reach.max(1.0)] { s.add(x, 3) } }
-    s.lines.push("\n")
+    if goes_on != (order == "hold") { s.push_line("wrong $name $order\n") ; return }
+    if !(whole(how.loud) && whole(how.pitch) && whole(how.reach) && whole3(at)) { s.push_line("wrong $name number\n") ; return }
+    let line = "$order $name"
+    add_num(mut line, how.loud.clamp(0.0, 1.0), 4)
+    add_num(mut line, how.pitch.clamp(0.1, 4.0), 4)
+    if how.at is .Some(_) { for x in [at.x, at.y, at.z, how.reach.max(1.0)] { add_num(mut line, x, 3) } }
+    line.push("\n")
+    s.push_line(line)
 }
-priv fn Sound.add(mut s: Sound, x: f32, places: u8) { s.lines.push(" ") ; std.text.push_f64_trimmed(mut s.lines, x.to_f64(), places) }
 /// For the host (cli/CONTRACT.md, "Sound").
 pub fn Sound.lines(s: Sound) -> view str from { s } { s.lines }
 
@@ -127,4 +176,32 @@ test "preload names a sound regardless of order, and an unknown one is told" {
     assert a.preloaded("radio") && a.preloaded("hit") && !a.preloaded("pass")
     let wrong = a.odd_sounds()
     assert wrong.len() == 1 && wrong[0].0 == "missing" && wrong[0].1 == "preload"
+}
+test "channels assign regardless of order, default to sfx, and an unknown one is told" {
+    let a = about("t").channel("music", .Music).loop_file("music", "m.wav").channel("wind", .Ambient).channel("radio", .Dialogue).sound_file("radio", "r.wav").channel("missing", .Music)
+    assert a.sound_channel("music") == .Music && a.sound_channel("wind") == .Ambient && a.sound_channel("radio") == .Dialogue && a.sound_channel("hit") == .Sfx
+    let b = a.channel("radio", .Sfx)
+    assert b.sound_channel("radio") == .Sfx
+    let wrong = b.odd_sounds()
+    assert wrong.len() == 1 && wrong[0].0 == "missing" && wrong[0].1 == "channel"
+}
+test "mix is per-step, omits 1.0, takes last call, stays outside the 64 cap, and reports NaN" {
+    let s = Sound.new(about("t"))
+    s.mix(.Music, 1.0)
+    assert s.lines() == ""
+    s.mix(.Music, 0.5)
+    s.mix(.Music, 0.3)
+    s.mix(.Ambient, -2.0)
+    s.mix(.Dialogue, 3.0)
+    assert s.lines() == "mix music 0.3\nmix ambient 0\n"
+    s.mix(.Music, 1.0)
+    assert s.lines() == "mix ambient 0\n"
+    s.clear()
+    assert s.lines() == ""
+    for _ in 0..64u32 { s.play(.Click, How {}) }
+    s.mix(.Music, 0.4)
+    assert s.lines().lines().len() == 65 && s.lines().ends_with("mix music 0.4\n")
+    s.clear()
+    s.mix(.Music, std.f32.NAN)
+    assert s.lines() == "wrong mix.music number\n"
 }
