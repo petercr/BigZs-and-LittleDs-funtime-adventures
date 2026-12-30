@@ -1,0 +1,58 @@
+namespace game
+
+test "the dog selector works by mouse and starts without a timer" {
+    let r = kit.run<Play>(0,0)
+    r.step(kit.Moves { held:kit.holding([CLICK]), point_x:-0.66,point_y:-0.87 })
+    assert r.game.daisy == true
+    assert r.game.state == .Menu
+    r.step(kit.Moves {})
+    r.step(kit.Moves { held:kit.holding([CLICK]), point_x:0.0,point_y:-0.87 })
+    assert r.game.state == .Playing
+    assert r.game.timed == false
+}
+
+test "a held switch key changes dog just once and does not reset the hunt" {
+    let r = kit.run<Play>(1,0)
+    for _ in 0..52u32 { r.step(kit.Moves { held:kit.holding([UP]) }) }
+    assert r.game.score == 1
+    for _ in 0..20u32 { r.step(kit.Moves { held:kit.holding([SWAP]) }) }
+    assert r.game.daisy == true
+    assert r.game.score == 1
+}
+
+test "an untimed hunt stays open past the tide deadline" {
+    let r = kit.run<Play>(7,0)
+    r.step(kit.Moves { held:kit.holding([BEGIN]) })
+    r.game.elapsed = LIMIT
+    r.step(kit.Moves {})
+    assert r.game.state == .Playing
+}
+
+test "a shell on the last tick wins the race" {
+    let r = kit.run<Play>(7,0)
+    r.step(kit.Moves { held:kit.holding([RACE]) })
+    r.game.elapsed = LIMIT-1
+    r.game.dogs[0].body.at = shell(6)
+    r.game.score = 6
+    r.game.found = [1,1,1,1,1,1,0]
+    r.step(kit.Moves {})
+    assert r.game.score == 7
+    assert r.game.state == .Won
+}
+
+test "both dogs stay inside the shoreline and the companion catches up" {
+    let r = kit.run<Play>(3,0)
+    for _ in 0..240u32 { r.step(kit.Moves { held:kit.holding([RIGHT]) }) }
+    for _ in 0..60u32 { r.step(kit.Moves {}) }
+    let a = feet(r.game)
+    let b = r.game.dogs[1].body.at
+    assert sand(a.x/13.5,a.z/8.85).length() <= 1.001
+    assert sand(b.x/13.5,b.z/8.85).length() <= 1.001
+    assert b.far_from(a) < 2.0
+}
+
+test "a running dog can kick the ball" {
+    let r = kit.run<Play>(2,0)
+    for _ in 0..38u32 { r.step(kit.Moves { held:kit.holding([RIGHT,UP]) }) }
+    assert r.game.ball_at.x > 1.9
+}

@@ -1,0 +1,36 @@
+namespace models
+
+@derive(Copy)
+pub struct Castle {}
+
+priv fn tower(p: carve.V3, radius: f32, tall: f32) -> f32 {
+    let q = p.mul(1.0/tall)
+    let r = radius/tall
+    let d = carve.sdf_cylinder(q,carve.at3(0.0,-0.05,0.0),carve.at3(0.0,0.83,0.0),r*(1.0-0.17*q.y))
+    let rim = carve.sdf_cylinder(q,carve.at3(0.0,0.74,0.0),carve.at3(0.0,0.87,0.0),r*0.98)
+    let tooth = carve.sdf_round_box(carve.ring(q,9.0).sub(carve.at3(r*0.77,0.922,0.0)),carve.at3(0.085,0.079,0.084),0.018)
+    (join(join(d,rim,0.032),tooth,0.023)-0.011)*tall
+}
+
+impl carve.Shape for Castle {
+    fn room(f: Self) -> (carve.V3,carve.V3) { (carve.at3(-0.88,-0.24,-0.88),carve.at3(0.88,0.79,0.88)) }
+    fn body(f: Self, point: carve.V3) -> f32 {
+        let p = carve.at3(point.x.abs(),point.y,point.z.abs())
+        let d = tower(point,0.305,0.705)
+        let turret = tower(p.sub(carve.at3(0.415,0.0,0.415)),0.196,0.49)
+        let walls = carve.sdf_round_box(point.sub(carve.at3(0.0,0.105,0.0)),carve.at3(0.47,0.177,0.47),0.035)
+        d = join(join(walls,d,0.06),turret,0.054)
+        let base = oval(p,0.0,-0.04,0.0,0.813,0.145,0.813)
+        d = join(d,base,0.105)
+        let gate = carve.sdf_capsule(p,carve.at3(0.0,-0.04,0.501),carve.at3(0.0,0.108,0.501),0.099)
+        let slit = carve.sdf_capsule(p,carve.at3(0.0,0.394,0.29),carve.at3(0.0,0.452,0.29),0.039)
+        carve.sdf_smax_cubic(d,-carve.low(gate,slit),0.016)
+    }
+    fn dist(f: Self, p: carve.V3) -> f32 { f.body(p)+0.007*carve.layers(p.mul(25.0),8u32,3u32) }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let speck = carve.layers(at.p.mul(8.0),14u32,3u32)
+        let wet = carve.ramp(0.28,0.0,at.p.y+speck*0.12)
+        let c = carve.blend(carve.V3.srgb(242u8,189u8,116u8),carve.V3.srgb(166u8,98u8,48u8),wet*0.58+speck*0.18)
+        carve.Paint { color:c.mul(0.45+0.55*at.open),rough:0.87 }
+    }
+}

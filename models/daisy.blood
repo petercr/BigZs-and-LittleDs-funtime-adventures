@@ -1,0 +1,146 @@
+namespace models
+
+/// Little D: a round black head with a white blaze, silky hanging ears, a silver beard, a flowered scarf and a plume of a tail.
+@derive(Copy)
+pub struct Daisy {}
+
+priv const D_EYE: Look = Look { at:(0.116,0.665,0.372), r:0.074, wide:0.24, lid:0.08 }
+
+priv fn d_ear(p: carve.V3) -> f32 {
+    // Long hair that hangs in three soft locks.
+    let e = lock(p,carve.at3(0.185,0.8,0.215),carve.at3(0.25,0.62,0.225),0.06,0.074)
+    e = join(e,lock(p,carve.at3(0.245,0.65,0.25),carve.at3(0.25,0.475,0.275),0.066,0.032),0.045)
+    e = join(e,lock(p,carve.at3(0.255,0.64,0.215),carve.at3(0.272,0.452,0.218),0.066,0.034),0.03)
+    join(e,lock(p,carve.at3(0.245,0.64,0.175),carve.at3(0.255,0.48,0.162),0.062,0.032),0.03)
+}
+priv fn d_mouth(p: carve.V3) -> f32 {
+    // A small smile below the nose, made of two bows.
+    let bow = (p.y-0.572-15.0*(p.x-0.027)*(p.x-0.027)).abs()
+    let w = carve.high(bow-0.003,carve.high(p.x-0.058,0.42-p.z))
+    carve.low(w,carve.high(p.x-0.0025,carve.high((p.y-0.604).abs()-0.022,0.42-p.z)))
+}
+/// The tip of her tongue, which she forgets to put away.
+priv fn d_blep(p: carve.V3) -> f32 { oval(p,0.0,0.564,0.478,0.019,0.022,0.014) }
+priv fn d_head(p: carve.V3) -> f32 {
+    let h = oval(p,0.0,0.7,0.225,0.244,0.226,0.212)
+    h = join(h,oval(p,0.11,0.604,0.265,0.132,0.105,0.135),0.06)
+    h = join(h,oval(p,0.0,0.642,0.412,0.05,0.042,0.055),0.03)
+    // Round whisker cushions and a soft beard.
+    h = join(h,oval(p,0.046,0.6,0.415,0.074,0.052,0.062),0.022)
+    h = join(h,oval(p,0.0,0.537,0.385,0.085,0.056,0.066),0.028)
+    h = join(h,lock(p,carve.at3(0.09,0.6,0.38),carve.at3(0.14,0.553,0.37),0.05,0.026),0.035)
+    cut(h,d_mouth(p),0.006)
+}
+priv fn d_tail(p: carve.V3) -> f32 {
+    let t = lock(p,carve.at3(0.0,0.41,-0.28),carve.at3(0.0,0.6,-0.36),0.055,0.075)
+    t = join(t,lock(p,carve.at3(0.0,0.6,-0.36),carve.at3(0.0,0.735,-0.31),0.08,0.1),0.05)
+    t = join(t,oval(p,0.0,0.69,-0.27,0.112,0.095,0.1),0.05)
+    // It falls over to both sides like a fountain.
+    t = join(t,lock(p,carve.at3(0.055,0.71,-0.29),carve.at3(0.122,0.535,-0.25),0.075,0.028),0.04)
+    t = join(t,lock(p,carve.at3(0.045,0.71,-0.34),carve.at3(0.096,0.54,-0.37),0.074,0.028),0.035)
+    t = join(t,lock(p,carve.at3(0.0,0.7,-0.36),carve.at3(0.0,0.57,-0.43),0.074,0.036),0.045)
+    t = join(t,lock(p,carve.at3(0.0,0.7,-0.24),carve.at3(0.0,0.61,-0.165),0.066,0.028),0.035)
+    join(t,lock(p,carve.at3(0.0,0.77,-0.31),carve.at3(0.0,0.85,-0.3),0.075,0.036),0.05)
+}
+priv fn d_coat(p: carve.V3) -> f32 {
+    let b = join(torso(p),limbs(p),0.05)
+    b = join(b,oval(p,0.0,0.33,-0.02,0.186,0.16,0.27),0.05)
+    // Fluffy cuffs over the paws.
+    b = join(b,oval(p,0.113,0.105,0.17,0.07,0.05,0.07),0.03)
+    join(b,oval(p,0.116,0.105,-0.21,0.068,0.05,0.07),0.03)
+}
+/// The scarf lies on the coat: a band around the neck and a triangle over the breast.
+priv fn d_scarf(p: carve.V3) -> (f32,f32) {
+    let q = (p.y-0.475)*0.86+(p.z-0.17)*0.51
+    let down = carve.ramp(0.1,0.2,p.z)*(0.205-1.18*p.x).max(0.0)
+    let inside = carve.low(0.052-q,q+0.036+down)
+    let folds = 0.004*(q*150.0+p.x*20.0).sin()*carve.ramp(-0.05,0.0,q)
+    (carve.sdf_smax_cubic(torso(p)-0.03-folds,-inside,0.008),inside)
+}
+priv fn d_tag(p: carve.V3) -> f32 {
+    let q = p.sub(carve.at3(0.0,0.268,0.334))
+    carve.sdf_cylinder(q,carve.at3(0.0,0.0,-0.004),carve.at3(0.0,0.0,0.004),0.026)-0.002
+}
+priv fn d_skin(p: carve.V3) -> f32 {
+    let b = join(d_coat(p),d_tail(p),0.03)
+    b = join(b,join(d_head(p),d_ear(p),0.018),0.03)
+    with_eyes(b,p,D_EYE)
+}
+impl carve.Shape for Daisy {
+    fn room(f: Self) -> (carve.V3,carve.V3) { (carve.at3(-0.36,-0.03,-0.56),carve.at3(0.36,1.03,0.56)) }
+    fn grain(f: Self) -> f32 { 0.0042 }
+    fn body(f: Self, point: carve.V3) -> f32 {
+        let p = sym(point)
+        carve.low(d_skin(p),carve.low(d_scarf(p).0*0.8,carve.low(nose(p,0.646,0.474,0.86),d_blep(p))))
+    }
+    fn dist(f: Self, point: carve.V3) -> f32 {
+        let p = sym(point)
+        let d = f.body(p)
+        if d_skin(p) > d + 0.002 || in_eye(p,D_EYE).length() < D_EYE.r+0.004 { return d }
+        d + 0.0027*hair(point,29u32)
+    }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let p = sym(at.p)
+        let s: f32 = if at.p.x < 0.0 { -1.0 } else { 1.0 }
+        let strand = hair(at.p,29u32)
+        let snow = carve.V3.srgb(250u8,248u8,244u8)
+        let silver = carve.V3.srgb(178u8,176u8,182u8)
+        let grey = carve.V3.srgb(84u8,79u8,86u8)
+        let ebony = carve.V3.srgb(40u8,36u8,44u8)
+        let e = in_eye(p,D_EYE)
+        if e.length() < D_EYE.r+0.0025 && opening(e,D_EYE) < 0.003 { return eye_paint(e,D_EYE.r,s) }
+        if nose(p,0.646,0.474,0.86) < 0.002 { return nose_paint(at) }
+        if d_blep(p) < 0.002 { return carve.Paint { color:carve.V3.srgb(250u8,126u8,144u8).mul(0.65+0.35*at.open), rough:0.34 } }
+        let scarf = d_scarf(p)
+        if scarf.0 < 0.003 {
+            // Hydrangeas: blue and violet heads of small petals, green leaves, on pale blue.
+            let where_ = at.p.mul(13.0)
+            let bloom = carve.cells(where_,17u32)
+            let petal = carve.cells(at.p.mul(60.0),23u32)
+            let kind = carve.Noise { seed:4 }.perlin3(at.p.x*8.0,at.p.y*8.0,at.p.z*8.0).value
+            let c = carve.V3.srgb(176u8,220u8,250u8)
+            if bloom > 0.76 { c = carve.V3.srgb(96u8,186u8,122u8) }
+            if bloom < 0.44 {
+                let flower = if kind > 0.02 { carve.V3.srgb(124u8,104u8,222u8) } else { carve.V3.srgb(48u8,126u8,236u8) }
+                c = carve.blend(carve.V3.srgb(214u8,232u8,255u8),flower,carve.ramp(0.12,0.34,petal))
+            }
+            if scarf.1 < 0.006 { c = carve.V3.srgb(228u8,242u8,255u8) }
+            return carve.Paint { color:c.mul(0.6+0.4*at.open), rough:0.8 }
+        }
+        let c = grey
+        if (p.y > 0.5 && p.z > -0.02) || d_ear(p) < 0.012 { c = ebony }
+        // White legs with a few grey flecks, white breast.
+        let flecks = carve.ramp(0.2,0.42,carve.Noise { seed:8 }.perlin3(at.p.x*17.0,at.p.y*21.0,at.p.z*17.0).value)
+        let legs = carve.blend(snow,silver,0.8*flecks)
+        c = carve.blend(c,legs,carve.ramp(0.262,0.222,p.y+0.03*strand))
+        if p.y < 0.5 { c = carve.blend(c,snow,carve.ramp(0.15,0.2,p.z+0.02*strand)*carve.ramp(0.15,0.11,p.x)) }
+        // The tail: black at its root, then silver and white with dark locks.
+        if p.z < -0.1 && d_tail(p) < 0.014 && p.y > 0.46 {
+            let locks = carve.Noise { seed:3 }.perlin3(at.p.x*26.0,at.p.y*5.0,at.p.z*26.0).value
+            c = carve.blend(snow,grey,carve.ramp(0.02,0.24,locks+0.12*strand))
+            c = carve.blend(c,ebony,carve.ramp(0.83,0.87,p.y+0.01*strand))
+        }
+        // The blaze: broad on the crown, a point between the eyes.
+        if p.z > 0.1 && p.y > 0.7 {
+            c = carve.blend(c,snow,carve.ramp(0.004,-0.004,p.x-0.008-(p.y-0.7)*0.24+0.006*strand))
+        }
+        // Silver around the muzzle, white below it.
+        let mask = carve.low(oval(p,0.045,0.595,0.43,0.092,0.066,0.09),oval(p,0.0,0.52,0.42,0.12,0.075,0.09))
+        if p.z > 0.3 {
+            let muzzle = carve.blend(snow,silver,carve.ramp(0.585,0.655,p.y+0.012*strand))
+            c = carve.blend(c,muzzle,carve.ramp(0.007,-0.007,mask+0.009*strand))
+        }
+        // A soft pale rim, so that dark eyes show in dark fur.
+        let rim = carve.ramp(0.009,0.004,opening(e,D_EYE))*carve.ramp(D_EYE.r+0.02,D_EYE.r+0.009,e.length())
+        c = carve.blend(c,carve.V3.srgb(118u8,104u8,108u8),rim)
+        if d_mouth(p) < 0.0025 && p.z > 0.42 && d_blep(p) > 0.006 { c = ebony }
+        if p.y < 0.012 && at.n.y < -0.6 { c = carve.V3.srgb(92u8,72u8,78u8) }
+        let dark = c.x < 0.1
+        furry(at,c,strand,if dark { 0.42 } else { 0.12 },if dark { 0.55 } else { 0.86 })
+    }
+    fn names(f: Self) -> str { joints() }
+    fn bones(f: Self) -> Vec<carve.Bone> { skeleton((0.2,0.8,0.22),(0.28,0.46,0.225),0.06) }
+    fn clips(f: Self) -> Vec<carve.Clip> { motions() }
+    fn pose(f: Self, clip: str, joint: str, t: f32) -> carve.Pose { motion(clip,joint,t,true) }
+    fn finer(f: Self, p: carve.V3) -> f32 { if p.z > 0.24 && p.y > 0.48 { 2.2 } else { 1.0 } }
+}

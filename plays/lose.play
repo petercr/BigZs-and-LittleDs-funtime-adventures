@@ -1,0 +1,13 @@
+tap race
+expect race = true
+wait 60s
+expect state = lost
+expect shells = 0
+expect sound.lose = 1
+wait 1s
+tap restart
+expect state = playing
+expect ticks = 2
+expect race = true
+tap menu
+expect state = menu

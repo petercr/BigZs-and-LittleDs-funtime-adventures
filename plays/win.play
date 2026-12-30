@@ -1,0 +1,25 @@
+# Written by orc play --auto
+seed 1
+level medium
+hold race 1
+hold right+up 4
+hold up 43
+hold left+down 41
+hold left 35
+hold left+up 84
+hold left 12
+hold right+up+switch 1
+hold right+up 77
+hold up 17
+hold right+up 35
+hold right 73
+hold right+down 89
+hold right 67
+hold left+down 59
+hold down 52
+expect state = won
+expect shells = 7
+expect dog = daisy
+expect sound.pass = 7
+expect sound.win = 1
+wait 2s

@@ -1,0 +1,198 @@
+/// A game with its painter, behind a number: what the functions in a game's `web.blood` call. The contract with the
+/// page and the tools is cli/CONTRACT.md.
+namespace plain
+
+struct Stage<G> {
+    run: kit.Run<G>
+    painter: Painter
+    level: u32
+    /// The files of its models, in their order.
+    files: Vec<str>
+    /// Its figures: one, or none for a game that names none.
+    cast: Vec<Cast>
+}
+
+fn open<G: kit.Game>(seed: u64, level: u32) -> Stage<G> {
+    let l = std.num.min(level, 2)
+    let painter = Painter.new(l)
+    painter.prepare(G.meshes(l))
+    let about = G.about()
+    painter.reflections_are(about.reflections())
+    let cast: Vec<Cast> = []
+    if !G.figures().is_empty() { cast.push(cast_of(G.figures(), mut painter)) }
+    let run = kit.run<G>(seed, l)
+    // what is there from the beginning comes with the other files, before the first picture
+    let first = run.picture(1.0)
+    painter.wants_pictured(first.pictured)
+    if first.pictured { for t in first.things { if look_of(t) == t.stuff.code() { painter.needs(t.stuff) } } }
+    Stage { run, painter, level: l, files: about.models(), cast }
+}
+fn Stage.draw<G: kit.Game>(mut s: Stage<G>, width: u32, height: u32, between: f32) {
+    let p = s.run.picture(between)
+    if height > 0 { p.camera = p.camera.placed(width.to_f32() / height.to_f32()) }
+    if G.figures().is_empty() { s.painter.paint(p, width, height) } else {
+        s.cast[0].pose(mut p, mut s.painter)
+        s.painter.paint_with(mut s.cast[0], p, width, height)
+    }
+}
+/// Models first, then figures, then reflection pictures, then the surfaces that the game turned out to use. Nothing after the last.
+fn Stage.file_name<G: kit.Game>(s: Stage<G>, i: u64) -> str {
+    if i < s.files.len() { return s.files[i].clone() }
+    let more = G.figures()
+    let at = i - s.files.len()
+    if at < more.len() { return more[at].clone() }
+    let at = at - more.len()
+    if at < s.painter.reflections.files.len() { s.painter.reflections.files[at].clone() } else { s.painter.surface_file(at - s.painter.reflections.files.len()) }
+}
+/// A name that a figure's file doesn't have, in a picture that nobody paints.
+priv fn Stage.names<G: kit.Game>(mut s: Stage<G>, p: kit.Picture) { if !G.figures().is_empty() { s.cast[0].names(p, mut s.painter) } }
+/// eye, ahead, up, lens, near.
+fn eleven(c: kit.Camera) -> [f32; 11] { [c.at.x, c.at.y, c.at.z, c.ahead.x, c.ahead.y, c.ahead.z, c.up.x, c.up.y, c.up.z, c.lens, c.near] }
+
+/// Copies if there is room, and says how much it is.
+fn give(mut out: [u8], bytes: [u8]) -> u32 {
+    if bytes.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, bytes) }
+    bytes.len().to_u32()
+}
+fn give_floats(mut out: [f32], floats: [f32]) -> u32 {
+    if floats.len() <= out.len() { for i in 0..floats.len() { out[i] = floats[i] } }
+    floats.len().to_u32()
+}
+
+/// The path of the `i`-th file, and nothing after the last.
+pub fn want<G: kit.Game + std.Storable>(h: u64, i: u32, mut out: [u8]) -> u32 {
+    let s = std.hot.box_take<Stage<G>>(h)
+    let text = s.file_name(i.to_u64())
+    std.hot.box_put(h, move s)
+    give(mut out, std.bytes.of_str(text))
+}
+pub fn file<G: kit.Game + std.Storable>(h: u64, i: u32, ok: u32, bytes: [u8]) {
+    let s = std.hot.box_take<Stage<G>>(h)
+    s.file(i.to_u64(), ok != 0, bytes)
+    std.hot.box_put(h, move s)
+}
+/// Pictures inside the models, to be decoded on another thread. Nothing when there is no more.
+pub fn job<G: kit.Game + std.Storable>(h: u64, mut out: [u8]) -> u32 {
+    let s = std.hot.box_take<Stage<G>>(h)
+    let n: u32 = 0
+    if s.painter.jobs.len() > 0 {
+        let last = s.painter.jobs.len() - 1
+        n = give(mut out, s.painter.jobs[last])
+        // only when it was really taken
+        if n.to_u64() <= out.len() { s.painter.jobs.truncate(last) }
+    }
+    std.hot.box_put(h, move s)
+    n
+}
+/// Needs nothing of the game.
+pub fn run_job(job: [u8], mut out: [u8]) -> u32 { give(mut out, texture.run_job(job)) }
+pub fn job_done<G: kit.Game + std.Storable>(h: u64, result: [u8]) {
+    let s = std.hot.box_take<Stage<G>>(h)
+    if !s.painter.picture(result) {
+        let whose = if texture.read_head(result) is .Some(head) && head.ticket.to_u64() < s.painter.asked.len() { "the model assets/${s.file_name(s.painter.asked[head.ticket.to_u64()])}" } else { "one of the models" }
+        s.painter.says("A picture inside $whose can't be used. It has to be a PNG or a JPEG of at most 8192 by 8192.")
+    }
+    std.hot.box_put(h, move s)
+}
+fn Stage.file<G: kit.Game>(mut s: Stage<G>, i: u64, ok: bool, bytes: [u8]) {
+    let models = s.files.len()
+    let figs = G.figures().len()
+    let refs = s.painter.reflections.files.len()
+    if i >= models + figs + refs {
+        // without it, or with a broken one, the pattern stays
+        if ok && (try model.load(bytes, model.LoadOptions {})) is .Ok(m) { s.painter.surface_came(i - models - figs - refs, m, i) }
+        return
+    }
+    if i >= models + figs {
+        s.painter.reflection_came(i - models - figs, ok, bytes, i)
+        return
+    }
+    if i >= models {
+        if !G.figures().is_empty() { s.cast[0].comes(i - models, ok, bytes, i, mut s.painter) }
+        return
+    }
+    let name = s.files[i].clone()
+    if !ok { s.painter.says("The model assets/$name didn't come. Put the file there, or take it out of `about`.") ; return }
+    match try model.load(bytes, model.LoadOptions {}) {
+        .Ok(m) => { if too_large(m, "The model assets/$name") is .Some(why) { s.painter.says(why) } else { s.painter.model(i, m) } }
+        .Err(e) => s.painter.says("The model assets/$name can't be used: ${e.message()}")
+    }
+}
+
+pub fn about<G: kit.Game>(mut out: [u8]) -> u32 { give(mut out, std.bytes.of_str(G.about().json())) }
+pub fn new_game<G: kit.Game + std.Storable>(seed: u64, level: u32) -> u64 { std.hot.box_new(open<G>(seed, level)) }
+pub fn free<G: kit.Game + std.Storable>(h: u64) { std.hot.box_drop<Stage<G>>(h) }
+pub fn step<G: kit.Game + std.Storable>(h: u64, now: kit.Moves) {
+    let s = std.hot.box_take<Stage<G>>(h)
+    s.run.step(now)
+    std.hot.box_put(h, move s)
+}
+/// How long the last picture took, for the page alone: see `Painter.took`.
+pub fn took<G: kit.Game + std.Storable>(h: u64, between: f32, work: f32) {
+    let s = std.hot.box_take<Stage<G>>(h)
+    s.painter.took(between, work)
+    std.hot.box_put(h, move s)
+}
+pub fn draw<G: kit.Game + std.Storable>(h: u64, width: u32, height: u32, between: f32) {
+    let s = std.hot.box_take<Stage<G>>(h)
+    s.draw(width, height, between)
+    std.hot.box_put(h, move s)
+}
+pub fn commands<G: kit.Game + std.Storable>(h: u64, mut out: [u8]) -> u32 {
+    let s = std.hot.box_take<Stage<G>>(h)
+    let n = give(mut out, s.painter.out.bytes())
+    std.hot.box_put(h, move s)
+    n
+}
+pub fn clear<G: kit.Game + std.Storable>(h: u64) {
+    let s = std.hot.box_take<Stage<G>>(h)
+    s.painter.out.clear()
+    std.hot.box_put(h, move s)
+}
+pub fn numbers<G: kit.Game + std.Storable>(h: u64, mut out: [u8]) -> u32 {
+    let s = std.hot.box_take<Stage<G>>(h)
+    let text = s.run.numbers()
+    std.hot.box_put(h, move s)
+    give(mut out, std.bytes.of_str(text))
+}
+pub fn problem<G: kit.Game + std.Storable>(h: u64, mut out: [u8]) -> u32 {
+    let s = std.hot.box_take<Stage<G>>(h)
+    let text = if s.run.problem().is_empty() { s.painter.wrong.clone() } else { s.run.problem().to_owned() }
+    std.hot.box_put(h, move s)
+    give(mut out, std.bytes.of_str(text))
+}
+pub fn camera<G: kit.Game + std.Storable>(h: u64, mut out: [f32]) -> u32 {
+    let s = std.hot.box_take<Stage<G>>(h)
+    let c = s.run.eye()
+    std.hot.box_put(h, move s)
+    give_floats(mut out, eleven(c))
+}
+pub fn words<G: kit.Game + std.Storable>(h: u64, mut out: [u8]) -> u32 {
+    let s = std.hot.box_take<Stage<G>>(h)
+    let p = s.run.picture(1.0)
+    // a name that a figure's file doesn't have is found here too, for a step that nobody draws
+    s.names(p)
+    std.hot.box_put(h, move s)
+    give(mut out, std.bytes.of_str(p.words.lines()))
+}
+/// JSON of the last picture's light counts, for `orc see` alone (cli/CONTRACT.md).
+pub fn draw_stats<G: kit.Game + std.Storable>(h: u64, mut out: [u8]) -> u32 {
+    let s = std.hot.box_take<Stage<G>>(h)
+    let c = s.painter.lamp_count
+    let text = "{\"lights\":{\"selected\":${c.kept},\"total\":${c.total},\"rejected\":${c.left_out()},\"prioritySelected\":${c.priority_kept},\"priorityRejected\":${c.priority_left_out()},\"cap\":${c.cap}}}"
+    std.hot.box_put(h, move s)
+    give(mut out, std.bytes.of_str(text))
+}
+pub fn auto<G: kit.Game + std.Storable>(h: u64, mut out: [f32]) -> u32 {
+    let s = std.hot.box_take<Stage<G>>(h)
+    let next = s.run.game.auto()
+    std.hot.box_put(h, move s)
+    let .Some(m) = next else { return 0 }
+    give_floats(mut out, [m.held.to_f32(), m.look_x, m.look_y, m.point_x, m.point_y, m.wheel])
+}
+/// `lens` in radians, as orc_camera gives it; 0 goes back to the game's own camera.
+pub fn free_camera<G: kit.Game + std.Storable>(h: u64, from: kit.Vec3, to: kit.Vec3, lens: f32) {
+    let s = std.hot.box_take<Stage<G>>(h)
+    s.run.look_from(if lens > 0.0 { .Some(kit.camera(from, to, lens / kit.degrees(1.0))) } else { .None })
+    std.hot.box_put(h, move s)
+}

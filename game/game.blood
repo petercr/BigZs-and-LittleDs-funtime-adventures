@@ -1,0 +1,270 @@
+namespace game
+
+const LEFT: u32 = 0
+const RIGHT: u32 = 1
+const UP: u32 = 2
+const DOWN: u32 = 3
+const JUMP: u32 = 4
+const SWAP: u32 = 5
+const BEGIN: u32 = 6
+const RACE: u32 = 7
+const RESET: u32 = 8
+const MENU: u32 = 9
+const CLICK: u32 = 10
+const CASTLES: [(f32,f32);2] = [(-4.7,-1.0),(4.18,-0.46)]
+const LIMIT: u32 = 3600
+const SHELLS: [(f32,f32);7] = [(0.0,1.5),(-5.5,4.2),(-10.9,-0.6),(-4.8,-5.3),(2.1,-6.4),(10.6,-1.9),(7.2,4.6)]
+
+fn sand(x: f32,z: f32) -> kit.Vec3 { kit.vec3(x,0.0,z) }
+fn shell(k: u64) -> kit.Vec3 { sand(SHELLS[k].0,SHELLS[k].1) }
+
+struct Pup {
+    body: kit.Walker
+    model: kit.Actor
+    little: bool
+    stride: f32 = 0.0
+    side: f32 = 1.0
+}
+
+struct Print { at: kit.Vec3, way: kit.Vec3, little: bool }
+
+pub struct Play {
+    seed: u64
+    state: kit.State = .Menu
+    daisy: bool = false
+    timed: bool = false
+    tick: u32 = 0
+    elapsed: u32 = 0
+    score: u32 = 0
+    found: [u32;7] = [0,0,0,0,0,0,0]
+    dogs: Vec<Pup>
+    ground: Vec<kit.Solid>
+    focus: kit.Vec3
+    last: kit.Vec3
+    ball_at: kit.Vec3 = kit.Vec3 { x:1.72,y:0.0,z:3.62 }
+    ball_v: kit.Vec3 = kit.Vec3 {}
+    rotation: f32 = 0.0
+    prints: Vec<Print> = []
+    next: u64 = 0
+}
+
+fn pup(little: bool, at: kit.Vec3, ground: [kit.Solid]) -> Pup {
+    let body = kit.walker(at)
+    body.radius = if little { 0.2 } else { 0.32 }
+    body.steer.jump_high = if little { 0.72 } else { 0.91 }
+    body.step(kit.Vec3 {},false,false,ground)
+    let model = if little { kit.actor("daisy.glb",0.58,at) } else { kit.actor("zarah.glb",1.0,at) }
+    model.fade = 0.12
+    model.play("Idle")
+    model.step(at,if little { sand(-0.57,0.82) } else { sand(0.72,0.69) })
+    Pup { body, model, little }
+}
+
+fn new_trip(seed: u64, daisy: bool, timed: bool, portrait: bool) -> Play {
+    let ground: Vec<kit.Solid> = [kit.block(kit.vec3(0.0,-0.3,0.0),kit.vec3(35.0,0.6,27.0))]
+    for (x,z) in CASTLES {
+        ground.push(kit.block(kit.vec3(x,0.15,z),kit.vec3(1.06,0.3,1.06)))
+        ground.push(kit.cylinder(kit.vec3(x,0.337,z),0.28,0.674))
+    }
+    let z = if portrait { portrait_at(false) } else { sand(-0.35,5.6) }
+    let d = if portrait { portrait_at(true) } else { sand(0.81,5.73) }
+    let focus = if daisy { d } else { z }
+    let dogs: Vec<Pup> = [pup(false,z,ground),pup(true,d,ground)]
+    Play { seed,daisy,timed,ground,focus,last:focus,
+        state:if portrait { .Menu } else { .Playing },
+        dogs }
+}
+
+fn lead(g: Play) -> u64 { if g.daisy { 1 } else { 0 } }
+fn feet(g: Play) -> kit.Vec3 { g.dogs[lead(g)].body.at }
+
+impl kit.Game for Play {
+    fn about() -> kit.About {
+        kit.about("Big Z's and Little D's Funtime Adventures")
+            .font("LilitaOne-Regular.ttf")
+            .model("scallop.glb").model("isle.glb").model("trunk.glb").model("frond.glb")
+            .model("dhow.glb").model("stack.glb").model("reef.glb").model("castle.glb")
+            .action("left",["KeyA","ArrowLeft"]).action("right",["KeyD","ArrowRight"])
+            .action("up",["KeyW","ArrowUp"]).action("down",["KeyS","ArrowDown"])
+            .action("jump",["Space"]).action("switch",["KeyQ"])
+            .action("begin",["Enter"]).action("race",["KeyT"])
+            .action("restart",["KeyR"]).action("menu",["Escape"]).action("click",["Mouse0"]).mouse(.Point).even()
+    }
+    fn figures() -> Vec<str> { ["zarah.glb","daisy.glb"] }
+    fn meshes(level: u32) -> Vec<kit.Mesh> { beach_meshes(level) }
+    fn start(seed: u64,_level: u32) -> Self { new_trip(seed,false,false,true) }
+    fn state(g: Self) -> kit.State { g.state }
+    fn step(mut g: Self,i: kit.Input,mut s: kit.Sound) {
+        g.tick += 1
+        s.hold(.Sea,kit.How { loud:0.27 })
+        let end_click = (g.state == .Won || g.state == .Lost) && i.pressed(CLICK) && i.now.point_y < -0.78 && i.now.point_y > -0.95 && i.now.point_x.abs() < 0.74
+        if i.pressed(MENU) || (end_click && i.now.point_x > 0.16) {
+            g = new_trip(g.seed,g.daisy,false,true)
+            return
+        }
+        let footer = g.state == .Menu && i.pressed(CLICK) && i.now.point_y < -0.75 && i.now.point_y > -0.965 && i.now.point_x.abs() < 0.97
+        let race = i.pressed(RACE) || (footer && i.now.point_x > 0.425)
+        let swap = i.pressed(SWAP) || (footer && i.now.point_x < -0.425)
+        if swap && (g.state == .Menu || g.state == .Playing) {
+            g.daisy = !g.daisy
+            s.play(.Click,kit.How { pitch:if g.daisy { 1.4 } else { 0.9 } })
+        }
+        let wish = kit.wish(i.axis(LEFT,RIGHT),i.axis(DOWN,UP),0.0)
+        let start = g.state == .Menu && (i.pressed(BEGIN) || (footer && !race && !swap) || i.pressed(JUMP) || wish.length() > 0.0)
+        let again = (g.state == .Won || g.state == .Lost) && (i.pressed(BEGIN) || end_click)
+        if start || again || i.pressed(RESET) || (g.state != .Playing && race) {
+            g = new_trip(g.seed,g.daisy,race || g.timed,false)
+            s.play(.Click,kit.How {})
+        }
+        if g.state == .Playing {
+            g.elapsed += 1
+            walk(mut g,wish,i,mut s)
+            fetch(mut g,mut s)
+            collect(mut g,mut s)
+            if g.state != .Playing { face_camera(mut g) }
+            g.last = g.focus
+            g.focus = g.focus.mix(feet(g).level(),0.155)
+        } else {
+            for dog in mut g.dogs {
+                dog.model.play("Idle")
+                dog.model.step(portrait_at(dog.little),kit.Vec3 {})
+            }
+        }
+    }
+    fn draw(g: Self,mut p: kit.Picture) {
+        p.time = (g.tick.to_f32()+p.between)*kit.STEP
+        beach(g,mut p)
+        for dog in g.dogs { p.actor(dog.model) }
+        hud(g,mut p.words)
+    }
+    fn numbers(g: Self,mut n: kit.Numbers) {
+        n.place("lead",feet(g))
+        n.place("buddy",g.dogs[1-lead(g)].body.at)
+        n.count("shells",g.score.to_i64())
+        n.word("dog",if g.daisy { "daisy" } else { "zarah" })
+        n.flag("race",g.timed)
+        n.count("ticks",g.elapsed.to_i64())
+        n.flag("grounded",g.dogs[lead(g)].body.on_ground())
+    }
+    fn auto(g: Self) -> Option<kit.Moves> {
+        if g.state == .Menu { return .Some(kit.Moves { held:kit.holding([RACE]) }) }
+        if g.state != .Playing { return .Some(kit.Moves {}) }
+        let k: u64 = 0
+        while k < 7 && g.found[k] > 0 { k += 1 }
+        if k >= 7 { return .Some(kit.Moves {}) }
+        let d = shell(k).minus(feet(g))
+        let held: u32 = 0
+        if d.x.abs() > 0.29 { held |= kit.holding([if d.x < 0.0 { LEFT } else { RIGHT }]) }
+        if d.z.abs() > 0.29 { held |= kit.holding([if d.z < 0.0 { UP } else { DOWN }]) }
+        if g.score == 3 && !g.daisy { held |= kit.holding([SWAP]) }
+        .Some(kit.Moves { held })
+    }
+}
+
+// The camera keeps north at the top of the screen. Only the leader collects shells.
+fn walk(mut g: Play,wish: kit.Vec3,i: kit.Input,mut s: kit.Sound) {
+    let player = lead(g)
+    for k in [player,1-player] {
+        let human = k == player
+        let delta = feet(g).minus(g.dogs[k].body.at).level()
+        let dist = delta.length()
+        // Settle to one side of the leader so Daisy stays visible behind Zarah.
+        let offset = if g.daisy { -1.04f32 } else { 1.04 }
+        let leader = feet(g)
+        let space = (1.0 - (leader.z/8.85)*(leader.z/8.85)).max(0.0).sqrt()*13.5
+        let side = if leader.x*(if g.daisy { -1.0f32 } else { 1.0 }) > space-1.08 { -offset } else { offset }
+        let target = delta.plus(sand(side,if leader.z > 7.5 { -0.5 } else { 0.28 }))
+        let follow = target.times(0.85).at_most(1.0)
+        if dist < 0.97 {
+            let away = delta.unit_or(sand(-offset,0.0))
+            follow = follow.minus(away.times((0.97-dist)*2.1))
+        }
+        let dog = g.dogs[k].clone()
+        let from = dog.body.at
+        let velocity = if human { wish } else { follow }
+        dog.body.steer.speed = if !human { 5.65 } else if dog.little { 3.92 } else { 4.5 }
+        let hop = !human && dog.body.bumped && dist > 1.3
+        dog.body.step(velocity,hop || (human && i.pressed(JUMP)),!human || i.holds(JUMP),g.ground)
+        // The shallows trace an ellipse. Keep both sets of paws on sand.
+        let at = dog.body.at
+        let edge = sand(at.x/13.5,at.z/8.85).length().max(1.0)
+        dog.body.at = kit.vec3(at.x/edge,at.y,at.z/edge)
+        let way = dog.body.at.minus(from).level()
+        let speed = way.length()/kit.STEP
+        if human && dog.body.steer.jumped { s.play(.Jump,kit.How { loud:0.55 }) }
+        dog.model.pace = 1.0
+        if !dog.body.on_ground() {
+            dog.model.play_once("Leap")
+        } else if speed > 0.14 {
+            dog.model.pace = (speed/(if dog.little { 2.1f32 } else { 3.3 })).clamp(0.5,1.9)
+            dog.model.play("Run")
+            dog.stride += way.length()
+            if dog.body.at.y < 0.01 && dog.stride > (if dog.little { 0.32f32 } else { 0.5 }) {
+                dog.stride = 0.0
+                dog.side *= -1.0
+                let across = way.unit().turned(1.57).times(dog.side*(if dog.little { 0.07f32 } else { 0.115 }))
+                let mark = Print { at:dog.body.at.plus(across),way:way.unit(),little:dog.little }
+                if g.prints.len() < 36 { g.prints.push(mark) } else { g.prints[g.next] = mark }
+                g.next = (g.next+1)%36
+                if human { s.play(.Step,kit.How { pitch:if dog.little { 1.35 } else { 0.94 },loud:0.26 }) }
+            }
+        } else { dog.model.play("Idle") }
+        dog.model.step(dog.body.at,if speed > 0.14 { way } else { kit.Vec3 {} })
+        g.dogs[k] = dog
+    }
+}
+
+fn collect(mut g: Play,mut s: kit.Sound) {
+    for k in 0..7u64 {
+        if g.found[k] == 0 && feet(g).level().far_from(shell(k)) < 0.86 {
+            g.found[k] = g.tick
+            g.score += 1
+            s.play(.Pass,kit.How { loud:0.7,pitch:0.95+0.073*g.score.to_f32() })
+        }
+    }
+    if g.score == 7 {
+        g.state = .Won
+        s.play(.Win,kit.How {})
+    } else if g.timed && g.elapsed >= LIMIT {
+        g.state = .Lost
+        s.play(.Lose,kit.How {})
+    }
+}
+
+fn fetch(mut g: Play,mut s: kit.Sound) {
+    let dir = g.ball_at.minus(feet(g)).level()
+    let v = g.dogs[lead(g)].body.steer.velocity.level()
+    if dir.length() < 0.78 && feet(g).y < 0.51 && v.dot(dir.unit()) > 0.25 && g.ball_v.length() < 4.0 {
+        g.ball_v = dir.unit().times(6.8)
+        s.play(.Land,kit.How { loud:0.58,pitch:1.4 })
+    }
+    g.ball_at = g.ball_at.plus(g.ball_v.times(kit.STEP))
+    // Resolve contact with the two sandcastles before checking the waterline.
+    for (x,z) in CASTLES {
+        let from = g.ball_at.minus(sand(x,z))
+        if from.length() < 0.93 {
+            let n = from.unit_or(kit.RIGHT)
+            g.ball_at = sand(x,z).plus(n.times(0.93))
+            g.ball_v = g.ball_v.minus(n.times(1.8*g.ball_v.dot(n).min(0.0)))
+        }
+    }
+    let pos = g.ball_at
+    if sand(pos.x/12.9,pos.z/8.4).length() > 1.0 {
+        let normal = sand(pos.x/(12.9*12.9),pos.z/(8.4*8.4)).unit()
+        g.ball_v = g.ball_v.minus(normal.times(2.0*g.ball_v.dot(normal).max(0.0)))
+    }
+    g.rotation += g.ball_v.length()*kit.STEP/0.28
+    g.ball_v = g.ball_v.towards(kit.Vec3 {},kit.STEP*3.7)
+}
+
+fn portrait_at(little: bool) -> kit.Vec3 { if little { sand(0.59,-7.06) } else { sand(-0.61,-7.5) } }
+
+fn face_camera(mut g: Play) {
+    // Pose both dogs back by the shoreline for the end of the hunt.
+    for dog in mut g.dogs {
+        let at = portrait_at(dog.little)
+        dog.model.jump_to(at)
+        dog.model.play("Idle")
+        dog.model.step(at,if dog.little { sand(-0.57,0.82) } else { sand(0.72,0.69) })
+    }
+}

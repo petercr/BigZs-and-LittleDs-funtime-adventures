@@ -1,0 +1,134 @@
+namespace models
+
+/// Big Z: white all over, folded ears with black spots, dark-rimmed brown eyes, a pink harness and an open smile.
+@derive(Copy)
+pub struct Zarah {}
+
+priv const Z_EYE: Look = Look { at:(0.104,0.7,0.407), r:0.064, wide:0.2, lid:0.17 }
+
+/// The mouth is bent upwards at both ends, so it smiles.
+priv fn z_smile(p: carve.V3) -> carve.V3 { carve.at3(p.x,p.y-4.2*p.x*p.x,p.z) }
+priv fn z_mouth(p: carve.V3) -> f32 { oval(z_smile(p),0.0,0.579,0.53,0.07,0.019,0.085) }
+priv fn z_tongue(p: carve.V3) -> f32 {
+    join(oval(p,0.0,0.571,0.518,0.037,0.012,0.055),oval(p,0.0,0.549,0.562,0.033,0.035,0.011),0.02)
+}
+priv fn z_ear(p: carve.V3) -> f32 {
+    // It rises from the skull, then folds over: a soft triangle that curls towards its tip.
+    let rise = leaf(p,carve.at3(0.1,0.84,0.25),carve.at3(0.19,0.79,0.21),carve.at3(0.17,0.888,0.255)) - 0.026
+    let u = (p.x-0.185)*0.75+(0.89-p.y)*0.66
+    let q = carve.at3(p.x+0.9*u*u,p.y,p.z+1.5*(u-0.09)*(u-0.09))
+    let flap = leaf(q,carve.at3(0.115,0.886,0.3),carve.at3(0.262,0.86,0.262),carve.at3(0.272,0.72,0.362)) - 0.021
+    join(rise,flap,0.045)*0.85
+}
+priv fn z_strap(p: carve.V3) -> (f32,f32) {
+    // First how far from the harness, then how far inside its edge, for the piping.
+    let girth = 0.028-(p.z-0.0).abs()
+    let q = (p.y-0.44)*0.83+(p.z-0.17)*0.56
+    let collar = 0.027-q.abs()
+    let breast = carve.high(-0.2,carve.low(0.034-p.x,carve.low(0.35-p.y,p.z-0.1)))
+    let saddle = carve.low(0.105-(p.z-0.055).abs()*1.0,p.y-0.455)
+    let inside = carve.high(carve.high(girth,collar),carve.high(breast,saddle))
+    (carve.sdf_smax_cubic(torso(p)-0.016,-inside,0.007),inside)
+}
+priv fn z_grip(p: carve.V3) -> f32 {
+    let q = p.sub(carve.at3(0.0,0.522,0.035))
+    carve.high(carve.sdf_torus(carve.at3(q.x,q.z,q.y),0.034,0.008),-0.02-q.y)
+}
+priv fn z_tail(p: carve.V3) -> f32 {
+    // A plume: slim at its root, full in the middle, and it ends in a soft point.
+    let t = lock(p,carve.at3(0.0,0.4,-0.27),carve.at3(0.0,0.5,-0.4),0.056,0.066)
+    t = join(t,lock(p,carve.at3(0.0,0.5,-0.4),carve.at3(0.0,0.65,-0.46),0.066,0.1),0.05)
+    t = join(t,lock(p,carve.at3(0.0,0.65,-0.46),carve.at3(0.0,0.77,-0.42),0.1,0.062),0.05)
+    t = join(t,oval(p,0.0,0.665,-0.47,0.094,0.12,0.108),0.06)
+    join(t,lock(p,carve.at3(0.0,0.77,-0.42),carve.at3(0.0,0.875,-0.335),0.066,0.018),0.06)
+}
+priv fn z_head(p: carve.V3) -> f32 {
+    let h = oval(p,0.0,0.705,0.255,0.225,0.212,0.205)
+    // Fluffy cheeks, in locks that point back and down.
+    h = join(h,oval(p,0.11,0.622,0.3,0.118,0.098,0.12),0.06)
+    h = join(h,lock(p,carve.at3(0.155,0.66,0.26),carve.at3(0.194,0.61,0.22),0.075,0.05),0.06)
+    h = join(h,lock(p,carve.at3(0.14,0.6,0.27),carve.at3(0.155,0.56,0.24),0.072,0.05),0.06)
+    // A short, soft muzzle.
+    h = join(h,oval(p,0.0,0.642,0.44,0.082,0.062,0.115),0.05)
+    h = join(h,oval(p,0.037,0.617,0.487,0.054,0.042,0.063),0.02)
+    let jaw = oval(p,0.0,0.553,0.462,0.062,0.032,0.076)
+    h = join(h,jaw,0.018)
+    cut(h,z_mouth(p),0.008)
+}
+priv fn z_ruff(p: carve.V3) -> f32 {
+    lock(p,carve.at3(0.0,0.4,0.2),carve.at3(0.0,0.29,0.235),0.09,0.05)
+}
+priv fn z_skin(p: carve.V3) -> f32 {
+    let b = join(torso(p),limbs(p),0.05)
+    b = join(b,z_ruff(p),0.03)
+    b = join(b,z_tail(p),0.035)
+    b = join(b,z_head(p),0.045)
+    b = join(b,z_ear(p),0.02)
+    with_eyes(b,p,Z_EYE)
+}
+impl carve.Shape for Zarah {
+    fn room(f: Self) -> (carve.V3,carve.V3) { (carve.at3(-0.34,-0.03,-0.66),carve.at3(0.34,1.02,0.66)) }
+    fn grain(f: Self) -> f32 { 0.0042 }
+    fn body(f: Self, point: carve.V3) -> f32 {
+        let p = sym(point)
+        let d = carve.low(z_skin(p),carve.low(z_strap(p).0,z_grip(p)))
+        carve.low(d,carve.low(nose(p,0.668,0.553,1.0),z_tongue(p)))
+    }
+    fn dist(f: Self, point: carve.V3) -> f32 {
+        let p = sym(point)
+        let d = f.body(p)
+        if z_skin(p) > d + 0.002 || in_eye(p,Z_EYE).length() < Z_EYE.r+0.004 { return d }
+        d + 0.002*hair(point,13u32)
+    }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let p = sym(at.p)
+        let s: f32 = if at.p.x < 0.0 { -1.0 } else { 1.0 }
+        let strand = hair(at.p,13u32)
+        let ink = carve.V3.srgb(34u8,29u8,38u8)
+        let e = in_eye(p,Z_EYE)
+        if e.length() < Z_EYE.r+0.0025 && opening(e,Z_EYE) < 0.003 { return eye_paint(e,Z_EYE.r,s) }
+        if nose(p,0.668,0.553,1.0) < 0.002 { return nose_paint(at) }
+        if z_tongue(p) < 0.002 { return carve.Paint { color:carve.blend(carve.V3.srgb(226u8,88u8,108u8),carve.V3.srgb(252u8,128u8,144u8),carve.ramp(0.0,0.006,p.x)).mul(0.6+0.4*at.open), rough:0.34 } }
+        if z_mouth(p) < 0.0075 && p.z < 0.6 { return carve.Paint { color:carve.V3.srgb(206u8,76u8,96u8), rough:0.5 } }
+        if z_grip(p) < 0.002 { return carve.Paint { color:ink, rough:0.7 } }
+        let strap = z_strap(p)
+        if strap.0 < 0.003 {
+            let c = carve.blend(carve.V3.srgb(236u8,64u8,122u8),carve.V3.srgb(255u8,138u8,176u8),carve.ramp(0.36,0.2,carve.cells(at.p.mul(26.0),5u32)))
+            if strap.1 < 0.0095 { c = ink }
+            if strap.1 > 0.0095 && strap.1 < 0.0125 { c = carve.V3.srgb(224u8,226u8,232u8) }
+            return carve.Paint { color:c.mul(0.6+0.4*at.open), rough:0.62 }
+        }
+        // Warm white, a little creamier low down and in the ears.
+        let c = carve.blend(carve.V3.srgb(253u8,250u8,244u8),carve.V3.srgb(246u8,226u8,202u8),0.5*carve.ramp(0.32,0.05,p.y))
+        c = carve.blend(c,carve.V3.srgb(255u8,214u8,204u8),0.4*carve.ramp(0.075,0.0,p.sub(carve.at3(0.165,0.628,0.395)).length()))
+        let ear = z_ear(p)
+        if ear < 0.005 && p.y > 0.72 && p.x > 0.11 {
+            if at.n.y < -0.2 && at.n.z < 0.1 { c = carve.V3.srgb(250u8,190u8,184u8) }
+            // Her spots, each where it is on the photograph: one big one near the fold, small ones around it.
+            let q = carve.at3(p.x+0.004*strand,p.y+0.004*(p.x*190.0).sin(),0.0)
+            let d: f32 = 1.0
+            let spots: Vec<(f32,f32,f32)> = if s < 0.0 {
+                [(0.185,0.868,0.0155),(0.224,0.886,0.009),(0.242,0.85,0.0105),(0.209,0.836,0.0075),(0.226,0.815,0.0085),(0.262,0.873,0.009),(0.247,0.785,0.006)]
+            } else {
+                [(0.21,0.868,0.013),(0.244,0.874,0.0095),(0.232,0.834,0.009),(0.252,0.806,0.0075),(0.176,0.884,0.0075)]
+            }
+            for k in spots { if at.n.z > -0.05 { d = carve.low(d,q.sub(carve.at3(k.0,k.1,0.0)).length()-k.2) } }
+            c = carve.blend(c,carve.V3.srgb(38u8,36u8,44u8),carve.ramp(0.005,-0.0035,d+0.003*strand))
+        }
+        // Dark eyeliner, softly drawn out below the inner corner as hers is.
+        let rim = carve.ramp(0.0085,0.0035,opening(e,Z_EYE))*carve.ramp(Z_EYE.r+0.022,Z_EYE.r+0.008,e.length())
+        c = carve.blend(c,ink,rim)
+        // Dark lips, and the freckles of her whiskers.
+        c = carve.blend(c,ink,carve.ramp(0.0105,0.009,z_mouth(p))*carve.ramp(0.41,0.44,p.z))
+        for w in [(0.05f32,0.622f32),(0.063,0.61),(0.05,0.606),(0.036,0.614)] {
+            if p.z > 0.47 { c = carve.blend(c,ink,0.75*carve.ramp(0.0042,0.0022,carve.at3(p.x-w.0,p.y-w.1,0.0).length())) }
+        }
+        if p.y < 0.012 && at.n.y < -0.6 { c = carve.V3.srgb(236u8,150u8,150u8) }
+        furry(at,c,strand,0.1,0.86)
+    }
+    fn names(f: Self) -> str { joints() }
+    fn bones(f: Self) -> Vec<carve.Bone> { skeleton((0.15,0.88,0.26),(0.26,0.76,0.34),0.03) }
+    fn clips(f: Self) -> Vec<carve.Clip> { motions() }
+    fn pose(f: Self, clip: str, joint: str, t: f32) -> carve.Pose { motion(clip,joint,t,false) }
+    fn finer(f: Self, p: carve.V3) -> f32 { if p.z > 0.24 && p.y > 0.53 { 2.2 } else { 1.0 } }
+}

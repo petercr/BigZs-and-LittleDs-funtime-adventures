@@ -1,0 +1,67 @@
+namespace game
+
+const INK: u32 = 0x103453
+const PAPER: u32 = 0xFFF9E8
+const GOLD: u32 = 0xFFCF45
+
+// A dark offset keeps the title readable as clouds and palm fronds move.
+fn title(mut w: kit.Words, y: f32, size: f32, text: str, color: u32) {
+    w.text(.Top,0.0,y+size*0.073,size,kit.rgb(INK),text)
+    w.text(.Top,0.0,y,size,kit.rgb(color),text)
+}
+
+fn hud(g: Play,mut w: kit.Words) {
+    let ink = kit.rgb(INK)
+    let white = kit.rgb(PAPER)
+    let gold = kit.rgb(GOLD)
+    let name = if g.daisy { "Daisy" } else { "Zarah" }
+    let accent = kit.rgb(if g.daisy { 0x45DFFF } else { 0xFF87A4 })
+    if g.state == .Menu {
+        title(mut w,2.9,10.7,"Big Z's and Little D's",PAPER)
+        title(mut w,13.55,11.3,"Funtime Adventures",GOLD)
+        w.box(.Bottom,0.0,2.2,97.0,10.1,5.05,ink)
+        w.box(.Bottom,0.0,3.0,42.5,8.5,4.25,gold)
+        w.text(.Bottom,0.0,5.1,4.2,ink,"Enter  Play as $name")
+        w.text(.Bottom,-34.5,5.15,4.0,white,"Q   Switch")
+        w.text(.Bottom,34.5,5.15,4.0,white,"T   Tide race")
+        return
+    }
+    if g.state == .Won || g.state == .Lost {
+        let won = g.state == .Won
+        title(mut w,3.5,10.4,if won { "Seven shells!" } else { "Tide's in!" },GOLD)
+        let result = if won { "Zarah & Daisy finished in ${g.elapsed/60}.${g.elapsed%60/6}s" } else { "You found ${g.score} of 7 golden shells" }
+        w.box(.Top,0.0,16.6,77.0,7.8,3.9,ink.faded(0.89))
+        w.text(.Top,0.0,18.1,4.6,white,result)
+        w.box(.Bottom,0.0,2.5,74.0,8.5,4.25,ink)
+        w.text(.Bottom,0.0,4.45,4.5,white,"Enter   Play again       Esc   Menu")
+        return
+    }
+    w.box(.TopLeft,3.0,3.0,31.0,12.6,3.1,ink.faded(0.92))
+    w.text(.TopLeft,5.4,4.0,5.2,accent,if g.daisy { "Little D" } else { "Big Z" })
+    w.text(.TopLeft,5.4,10.0,4.0,white,"Q   Switch dog")
+    w.box(.TopRight,3.0,3.0,33.0,8.0,4.0,ink.faded(0.92))
+    w.text(.TopRight,6.0,4.4,5.0,gold,"Shells   ${g.score} / 7")
+    if g.timed {
+        w.box(.Top,0.0,3.0,19.5,8.0,4.0,ink.faded(0.92))
+        w.text(.Top,0.0,4.25,5.4,if g.elapsed > LIMIT-600 { kit.rgb(0xFF9272) } else { white },"${(LIMIT-g.elapsed+59)/60}s")
+    }
+    if g.elapsed < 300 {
+        w.box(.Bottom,0.0,3.0,85.0,12.5,3.0,ink.faded(0.87))
+        w.text(.Bottom,0.0,9.25,4.8,gold,"Shell Cove    /    Find 7 golden shells")
+        w.text(.Bottom,0.0,4.3,4.0,white,"WASD   Move       Space   Jump       Esc   Menu")
+    }
+    if g.elapsed >= 300 { map(g,mut w) }
+}
+
+fn map(g: Play,mut w: kit.Words) {
+    w.box(.BottomRight,3.0,3.0,23.5,16.0,7.8,kit.rgb(INK).faded(0.83))
+    for i in 0..7u64 {
+        if g.found[i] == 0 {
+            let at = shell(i)
+            w.box(.BottomRight,14.05-at.x*0.72,10.3-at.z*0.72,1.4,1.4,0.7,kit.rgb(GOLD))
+        }
+    }
+    let at = feet(g)
+    w.box(.BottomRight,13.68-at.x*0.72,9.93-at.z*0.72,2.14,2.14,1.07,kit.rgb(PAPER))
+    w.box(.BottomRight,14.1-at.x*0.72,10.35-at.z*0.72,1.3,1.3,0.65,kit.rgb(0xFF577B))
+}
