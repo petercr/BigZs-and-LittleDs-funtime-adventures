@@ -41,6 +41,17 @@ node ../orc-blood/cli/orc.mjs publish --one-file
 
 The game rules are in `game/game.blood`, scenery in `game/beach.blood` and `game/mesh.blood`, and controls on screen in `game/hud.blood`. The three replay scripts cover switching, a race win, and timeout followed by a restart.
 
+## Trails and session logs
+
+This repo uses [Entire](https://entire.com). Each branch of work gets a trail, which holds its plan, reviews and merge gates. The gates only apply to a pull request whose branch has an open trail, so create one from the branch if Entire hasn't already:
+
+```sh
+entire trail list --project gh/petercr --repo gh/petercr/BigZs-and-LittleDs-funtime-adventures
+entire trail create --title "What this branch does"
+```
+
+Entire also records AI coding sessions. Because this repo is public, `.entire/settings.json` sends those logs to a separate private repo when you push. Keep that setting, since the logs contain whole conversations.
+
 ## Rebuild the art
 
 The sculpt files under `models/` generate the GLBs in `assets/`. The dog models share a skeleton, gait and fur functions in `models/dogs.blood`. Each dog's markings, head shape, tail and accessories are defined in its own file. The original photographs are unnecessary for rebuilding.
