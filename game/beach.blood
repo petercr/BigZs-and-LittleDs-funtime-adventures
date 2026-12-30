@@ -1,0 +1,131 @@
+namespace game
+
+fn scale(k: f32) -> kit.Vec3 { kit.vec3(k,k,k) }
+fn spin(a: f32) -> kit.Turn { kit.turn_about(kit.UP,a) }
+fn tilt(a: f32) -> kit.Turn { kit.turn_about(kit.RIGHT,a) }
+fn roll(a: f32) -> kit.Turn { kit.turn_about(kit.AHEAD,a) }
+
+fn beach(g: Play,mut p: kit.Picture) {
+    let focus = g.last.mix(g.focus,p.between)
+    let menu = g.state != .Playing
+    if menu {
+        p.camera = kit.camera(kit.vec3(0.0,0.775,-4.655),kit.vec3(0.0,0.59,-7.3),44.0)
+    } else {
+        let eye = focus.plus(kit.vec3(0.0,2.81,4.49))
+        p.camera = kit.camera(eye,focus.plus(kit.vec3(0.0,0.28,-1.16)),53.0)
+    }
+    p.sun = kit.vec3(-0.54,0.79,0.74)
+    p.sun_color = kit.rgb(0xFFE9CF)
+    p.sky = kit.rgb(0x177CCD)
+    p.horizon = kit.rgb(0xBDE4F6)
+    p.clouds = 0.29
+    p.shade = 0.54
+    p.vivid = 0.44
+    p.haze = 148.0
+    p.exposure = 1.26
+    p.sea = .Some(kit.Sea { level:-0.109,color:kit.rgb(0x048DA9),waves:0.22,clear:3.5 })
+    p.add(kit.Thing { shape:.Own(0),at:kit.Vec3 {},stuff:.Sand,casts:false })
+    horizon(mut p)
+    shore(mut p,menu,if menu { sand(0.0,-7.5) } else { focus })
+    if menu {
+        ball(mut p,sand(-1.26,-7.07),0.36,0.5)
+        return
+    }
+    for (x,z) in CASTLES {
+        p.add(kit.Thing { shape:.Model(7),at:sand(x,z) })
+    }
+    for print in g.prints {
+        p.add(kit.Thing { shape:.Own(2),at:print.at.plus(kit.UP.times(0.004)),turn:spin(kit.yaw_of(print.way)),size:scale(if print.little { 0.84 } else { 1.28 }),color:kit.rgb(0xCB9F67),casts:false })
+    }
+    ball(mut p,g.ball_at,0.56,g.rotation)
+    treasure(g,mut p)
+}
+
+fn ball(mut p: kit.Picture,at: kit.Vec3,diameter: f32,angle: f32) {
+    p.add(kit.Thing { shape:.Own(5),at:at.plus(kit.UP.times(diameter*0.5)),size:scale(diameter),turn:roll(0.77).then(tilt(angle)),rough:0.34 })
+}
+
+fn horizon(mut p: kit.Picture) {
+    for (x,z,wide,high) in [(-46.0f32,-63.0f32,21.0f32,16.0f32),(-29.0,-53.0,11.0,12.0),(-19.0,-60.0,12.0,6.0),(23.0,-69.0,14.0,8.0),(34.0,-61.0,12.0,14.0),(53.0,-73.0,25.0,14.0)] {
+        p.add(kit.Thing { shape:.Model(5),at:kit.vec3(x,-0.4,z),size:kit.vec3(wide,high,wide),turn:spin(x),casts:false })
+    }
+    for (x,z,k) in [(-16.0f32,-15.0f32,1.2f32),(15.0,-16.0,1.55),(-8.6,-23.0,0.82),(19.0,-7.0,1.3),(-18.0,-6.0,1.42)] {
+        let at = kit.vec3(x,-0.2,z)
+        p.add(kit.Thing { shape:.Model(1),at,size:scale(k),turn:spin(z) })
+        palm(mut p,at.plus(kit.UP.times(0.52*k)),0.82*k,x)
+        if x == -8.6 { palm(mut p,at.plus(kit.vec3(0.55,0.43*k,0.15)),0.59*k,x+2.7) }
+    }
+    for (x,z,k) in [(6.95f32,-25.0f32,0.68f32),(-22.0,-37.0,0.92)] {
+        p.add(kit.Thing { shape:.Model(4),at:kit.vec3(x+2.2*(p.time*0.095).sin(),-0.09+0.035*p.time.sin(),z),size:scale(k),turn:roll(0.04*p.time.sin()).then(spin(-1.25)),casts:false })
+    }
+    for (x,z) in [(6.4f32,-11.1f32),(-11.0,-9.15),(15.3,-3.0),(-16.0,0.0),(-3.9,-12.6)] {
+        p.add(kit.Thing { shape:.Model(6),at:kit.vec3(x,-0.13,z),size:scale(0.64),turn:spin(x),casts:false })
+    }
+}
+
+fn palm(mut p: kit.Picture,at: kit.Vec3,k: f32,a: f32) {
+    let stem = spin(a)
+    p.add(kit.Thing { shape:.Model(2),at,size:scale(k),turn:stem })
+    let top = at.plus(stem.apply(kit.vec3(1.3,4.72,0.0).times(k)))
+    for j in 0..11u32 {
+        let u = j.to_f32()
+        let pitch = -1.02 + 0.17*u + 0.06*(p.time*1.8+a+u).sin()
+        let turn = tilt(pitch).then(spin(a+2.4*u))
+        p.add(kit.Thing { shape:.Model(3),at:top,turn,size:scale(k*(0.8+0.027*u)),thin:true })
+    }
+}
+
+fn parasol(mut p: kit.Picture,x: f32,z: f32,k: f32) {
+    let at = sand(x,z)
+    p.cylinder(at.plus(kit.UP.times(0.78*k)),0.027*k,1.56*k,kit.rgb(0xBC793A))
+    p.add(kit.Thing { shape:.Own(3),at:at.plus(kit.UP.times(1.19*k)),turn:roll(-0.14),size:scale(k),stuff:.Cloth })
+    p.add(kit.Thing { shape:.Box,at:at.plus(sand(0.38,0.15).times(k)),size:kit.vec3(0.67,0.018,1.57).times(k),color:kit.rgb(0x189EAB),turn:spin(-0.23),stuff:.Cloth })
+}
+
+fn shore(mut p: kit.Picture,menu: bool,focus: kit.Vec3) {
+    let r = kit.dice(37,"dunes")
+    for (x,z,k,a) in [(-2.55f32,-8.55f32,0.49f32,0.12f32),(2.7,-8.42,0.51,2.94),(-8.3,-6.76,0.77,0.54),(9.4,-6.06,0.7,2.3),(-13.1,-2.74,1.0,0.43),(13.55,0.56,0.92,3.4),(-11.7,4.26,0.66,1.0),(11.25,4.93,0.69,1.9)] {
+        if z > focus.z+4.0 { continue }
+        if z > focus.z+0.65 && (x-focus.x).abs() < 3.5 { continue }
+        let at = sand(x,z)
+        palm(mut p,at,k,a)
+        p.add(kit.Thing { shape:.Own(1),at,size:scale(1.3*k),thin:true })
+    }
+    if menu { parasol(mut p,1.76,-7.81,0.56) } else {
+        if focus.z > -0.6 || focus.x > -5.9 { parasol(mut p,-8.81,0.33,1.05) }
+        if focus.z > 1.1 || focus.x < 3.7 { parasol(mut p,6.2,2.05,0.98) }
+    }
+    for j in 0..100u32 {
+        let a = j.to_f32()*0.062832
+        let at = sand(13.0*a.sin(),8.5*a.cos()).times(r.range_f32(0.94,1.044))
+        let k = r.range_f32(0.38,1.35)
+        if j%5 < 2 && at.x.abs() > 2.7 { p.add(kit.Thing { shape:.Own(1),at,size:scale(k),thin:true,turn:spin(a*9.0) }) }
+        let h = k*0.21
+        let color = kit.rgb(0x8C675B).mix(kit.rgb(0xFAE8C6),r.unit_f32())
+        p.add(kit.Thing { shape:.Own(4),at,size:kit.vec3(h,h*0.49,h*0.88),color,turn:spin(a*21.0),stuff:.Stone })
+    }
+    for j in 0..148u32 {
+        let a = r.range_f32(0.0,6.283)
+        let at = sand(13.35*a.sin(),8.9*a.cos()).times(r.unit_f32().sqrt())
+        let k = r.range_f32(0.026,0.092)
+        let color = if j%3 == 0 { kit.rgb(0xEA9273) } else { kit.rgb(0xFFF0CB) }
+        p.add(kit.Thing { shape:.Own(4),at,size:kit.vec3(k,0.023,k*0.68),turn:spin(a*6.0),color,casts:false })
+    }
+}
+
+fn treasure(g: Play,mut p: kit.Picture) {
+    for k in 0..7u64 {
+        let t = p.time*2.6+k.to_f32()
+        let at = shell(k).plus(kit.UP.times(0.59+0.085*t.sin()))
+        if g.found[k] == 0 {
+            p.add(kit.Thing { shape:.Model(0),at,turn:tilt(-0.38).then(spin(0.86*(t*0.78).sin())),size:scale(1.11) })
+            p.motes(22+k,"sparkle",at,kit.vec3(1.0,1.08,0.7),11,kit.rgb(0xFFD25C),4.0)
+            p.lamp(at,kit.rgb(0xFFBB32),1.4,0.32)
+        } else {
+            let age = (g.tick-g.found[k]).to_f32()*kit.STEP
+            if age < 1.0 {
+                p.burst(k,"found",at,age,kit.Burst { color:kit.rgb(0xFFCB52),speed:4.55,size:0.065,spread:0.75,count:38 })
+            }
+        }
+    }
+}

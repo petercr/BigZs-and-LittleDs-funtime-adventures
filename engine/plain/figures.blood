@@ -1,0 +1,317 @@
+/// Figures in the small picture: package figure poses them, and they go through the same passes, the same light and the same surfaces as
+/// everything else. Only `stage.blood` calls this, and only behind `G.figures()`: so the compiler leaves all of it out of a game without any.
+/// All that needs package figure is in this one file. The rest calls `cast_of`, `Cast.comes`, `Cast.names`, `Cast.pose` and what `Others` asks for.
+namespace plain
+
+/// Package figure takes 128 numbers from here.
+priv const CREW: u32 = 500
+/// The frame, all joints, and how each figure is painted.
+priv const FIGURE_LAYOUT: u32 = 630
+priv const FIGURE_GROUP: u32 = 631
+priv const LOOKS: u32 = 632
+/// Shaders and pipelines: light, form, shadow, shadow of a lamp.
+priv const FIGURE_SHADERS: u32 = 633
+priv const FIGURE_PIPELINES: u32 = 640
+/// The first of the five numbers that a corner on joints has beside a thing's.
+priv const SKIN_AT: u32 = 10
+priv const LOOK_BYTES: u32 = 16
+/// The same as FIGURE_GROUP for the mirror of a wet floor.
+priv const FIGURE_MIRROR_GROUP: u32 = 646
+
+/// One of the game's files. `guest` has it once it has come, and nothing before.
+struct Role { file: str, guest: Vec<Guest> }
+struct Guest {
+    body: figure.Body
+    /// Posed anew for every actor: it keeps nothing.
+    figure: figure.Figure
+    /// Its lowest point at rest, and how tall it is, in the file's own units.
+    low: f32
+    tall: f32
+    kind: u32
+    /// The buffer with its corners as thing.wgsl reads them.
+    corners: u32
+    /// For each material its pictures, by their place in the painter's `sets`.
+    sets: Vec<Option<u64>>
+    glows: Vec<figure.Glow>
+    /// Those that throw a shadow in this picture; they are put in first.
+    casting: u32 = 0
+}
+struct Cast {
+    crew: figure.Crew
+    roles: Vec<Role>
+    looks: Vec<f32>
+    /// So many figures the buffer of looks has room for.
+    room: u32
+    shining: Vec<Light>
+    standing: Vec<(kit.Vec3, f32)>
+}
+
+/// Makes everything at the opening: a pipeline in the middle of play is a gap one sees.
+fn cast_of(files: [str], mut p: Painter) -> Cast {
+    let crew = figure.Crew.new(CREW, mut p.out)
+    p.out.layout(FIGURE_LAYOUT, [.Uniform, .Storage, .Storage])
+    let c = Cast { crew, roles: [Role { file: f.clone(), guest: [] } for f in files], looks: [], room: 0, shining: [], standing: [] }
+    c.widen(16, mut p)
+    c.group(mut p)
+    // the same surface as a thing's: only where a corner is comes from the joints
+    let other: fn(str) -> str = { wgsl => wgsl.replace("@vertex fn vs(", "@vertex fn stiff(") }
+    p.out.shader(FIGURE_SHADERS, "$FRAME_WGSL${sun.WGSL}$AIR_WGSL$STUFF_WGSL$LAID_WGSL${other(THING_WGSL)}${figure.POSED_WGSL}$FIGURE_WGSL")
+    p.out.shader(FIGURE_SHADERS + 1, "$FRAME_WGSL${lens.NORMAL_WGSL}${other(FORM_WGSL)}${figure.POSED_WGSL}$FIGURE_FORM_WGSL")
+    p.out.shader(FIGURE_SHADERS + 2, "${sun.CAST_WGSL}${figure.POSED_WGSL}$FIGURE_SHADE_WGSL")
+    p.out.shader(FIGURE_SHADERS + 3, "$LAMP_CAST_WGSL${figure.POSED_WGSL}$FIGURE_SHADE_WGSL")
+    let slots: Vec<render.VertexSlot> = [render.VertexSlot { stride: CORNER_BYTES, per_instance: false, attrs: [(0, 0, .F32x3), (1, 12, .F32x3), (2, 24, .F32x2), (3, 32, .F32x4), (4, 48, .F32x4)] }]
+    for s in c.crew.skin_slots(SKIN_AT) { slots.push(s.clone()) }
+    let before = p.seen.is_some()
+    // both sides: a mirrored limb has its triangles the other way round
+    p.out.pipeline(FIGURE_PIPELINES, render.Pipeline { shader: FIGURE_SHADERS, layouts: [FIGURE_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(if before { .GreaterEqual } else { .Greater }), depth_write: !before, cull: 0 })
+    if before { p.out.pipeline(FIGURE_PIPELINES + 1, render.Pipeline { shader: FIGURE_SHADERS + 1, layouts: [FIGURE_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(.Greater), cull: 0 }) }
+    p.out.pipeline(FIGURE_PIPELINES + 2, render.Pipeline { shader: FIGURE_SHADERS + 2, layouts: [FIGURE_LAYOUT, p.light.cast_layout()], slots: slots.clone(), depth: .Some(.Less), depth_bias: 2, cull: 0, has_fragment: false })
+    p.out.pipeline(FIGURE_PIPELINES + 4, render.Pipeline { shader: FIGURE_SHADERS, layouts: [FIGURE_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(.Greater), cull: 0 })
+    p.out.pipeline(FIGURE_PIPELINES + 3, render.Pipeline { shader: FIGURE_SHADERS + 3, layouts: [FIGURE_LAYOUT, FRAME_LAYOUT], slots, depth: .Some(.Less), depth_bias: 2, cull: 0, has_fragment: false })
+    c
+}
+priv fn Cast.widen(mut c: Cast, room: u32, mut p: Painter) {
+    if c.room > 0 { p.out.free(LOOKS) }
+    c.room = room
+    p.out.buffer(LOOKS, (room * LOOK_BYTES).to_u64(), render.STORAGE)
+}
+priv fn Cast.group(c: Cast, mut p: Painter) {
+    for (id, frame) in [(FIGURE_GROUP, FRAME), (FIGURE_MIRROR_GROUP, MIRROR_FRAME)] { p.out.group(id, FIGURE_LAYOUT, [(.Uniform, frame), (.Storage, c.crew.joints()), (.Storage, LOOKS)]) }
+}
+
+/// The file with this number has come, or won't. `asker`: under which number the painter asks for its pictures.
+fn Cast.comes(mut c: Cast, n: u64, ok: bool, bytes: [u8], asker: u64, mut p: Painter) {
+    if n >= c.roles.len() || !c.roles[n].guest.is_empty() { return }
+    let name = c.roles[n].file.clone()
+    if !ok { p.says("The figure assets/$name didn't come. Put the file there, or take it out of `figures`.") ; return }
+    match try figure.load(bytes) {
+        .Ok(b) => c.enters(n, move b, asker, mut p)
+        .Err(t) => p.says("The figure assets/$name can't be used. ${t.what} ${t.fix}")
+    }
+}
+fn Cast.enters(mut c: Cast, n: u64, move b: figure.Body, asker: u64, mut p: Painter) {
+    let name = c.roles[n].file.clone()
+    // before anything of it is on the card
+    if too_large(b.model, "The figure assets/$name") is .Some(why) { p.says(why) ; return }
+    let .Some(kind) = c.crew.add(b, mut p.out) else { p.says("The figure assets/$name can't be drawn: there is nothing to see in it, it is too large, or the game has more than ${figure.MOST_KINDS} of them.") ; return }
+    let corners = corners_of(b.model)
+    let id = p.next
+    p.next += 1
+    p.out.buffer(id, corners.len(), render.VERTEX)
+    p.out.write_buffer(id, 0, corners.view_of())
+    let tickets: Vec<Option<u64>> = Vec.filled(b.model.images.len() * 3, Option<u64>.None)
+    let sets: Vec<Option<u64>> = []
+    for i in 0..b.model.materials.len() { sets.push(if has_pictures(b.model, i) { .Some(p.set_for(b.model, i, asker, mut tickets)) } else { .None }) }
+    for i in 0..b.model.materials.len() { if !has_pictures(b.model, i) { p.brings(kit.Stuff.from_name(b.model.materials[i].name)) } }
+    let rest = b.at_rest()
+    let pose = figure.Figure.new(b)
+    let glows = b.glows()
+    c.roles[n].guest.push(Guest { body: move b, figure: move pose, low: rest.lo.y, tall: rest.hi.y - rest.lo.y, kind, corners: id, sets, glows })
+}
+/// All corners in the crew's order: for every node with a mesh all of that mesh's, as they were made, with their material.
+fn corners_of(m: model.Model) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let here = model.Trs {}.to_affine()
+    for node in m.nodes {
+        let .Some(which) = node.mesh else { continue }
+        let mesh = m.meshes[which]
+        // a corner that no part has is never drawn, but it has its place
+        let looks: Vec<Option<u64>> = Vec.filled(mesh.verts.len() / model.VERT_FLOATS, Option<u64>.None)
+        for k in 0..mesh.primitives.len() { for v in mesh.primitives[k].first_vertex..mesh.primitives[k].first_vertex + mesh.primitives[k].vertex_count { looks[v] = .Some(k) } }
+        let parts: Vec<(Surface, bool)> = []
+        for part in mesh.primitives {
+            let s = surface(m, part.material)
+            // a figure has no glass: what the file mixes with what is behind it, hair for example, is solid
+            if s.metal < 0.0 { s.metal = if part.material is .Some(i) { m.materials[i].metallic.clamp(0.0, 1.0) } else { 0.0 } }
+            parts.push((s, if part.material is .Some(i) { has_pictures(m, i) } else { false }))
+        }
+        let bare = surface(m, .None)
+        for v in 0..looks.len() {
+            let (s, shows) = if looks[v] is .Some(k) { parts[k] } else { (bare, false) }
+            corner(mut out, mesh, v, here, s, shows)
+        }
+    }
+    out
+}
+
+/// Every name that the picture's figures were ever asked for, held against their files. It paints nothing.
+fn Cast.names(c: Cast, picture: kit.Picture, mut p: Painter) {
+    for a in picture.actors { c.knows(a, [], mut p) }
+    for h in picture.held { c.knows(h.by, [h.joint.clone()], mut p) }
+    for b in picture.borne { c.knows(b.by, [b.joint.clone()], mut p) }
+    for s in picture.sprites_on { c.knows(s.by, [s.joint.clone()], mut p) }
+    for l in picture.lines { for e in [l.from.clone(), l.to.clone()] { if e.by is .Some(a) { c.knows(a, [e.joint.clone()], mut p) } } }
+}
+priv fn Cast.knows(c: Cast, a: kit.Actor, more: [str], mut p: Painter) {
+    if !p.wrong.is_empty() { return }
+    let file = a.seen(1.0).file
+    let .Some(n) = c.role(file) else { p.says("The picture shows the figure \"$file\", and the game's `figures` doesn't name it. Put it into that list.") ; return }
+    if c.roles[n].guest.is_empty() { return }
+    let trouble = c.roles[n].guest[0].body.lacks_names(a.clip_names(), a.joint_names(), "assets/$file")
+    if trouble.is_none() { trouble = c.roles[n].guest[0].body.lacks_names([], more, "assets/$file") }
+    if trouble is .Some(t) { p.says("${t.what} ${t.fix}") }
+}
+priv fn Cast.role(c: Cast, file: str) -> Option<u64> { c.roles.view_of().find_index { r => r.file == file } }
+
+/// Poses everybody in the picture, and puts what they hold among its things. One whose file isn't there yet isn't seen, nor what it holds.
+fn Cast.pose(mut c: Cast, mut picture: kit.Picture, mut p: Painter) {
+    c.names(picture, mut p)
+    c.looks.clear()
+    c.shining.clear()
+    c.standing.clear()
+    c.crew.clear(m3(picture.camera.at))
+    for r in 0..c.roles.len() { if !c.roles[r].guest.is_empty() { c.roles[r].guest[0].casting = 0 } }
+    // those that throw a shadow first, so that they are one draw as well
+    for casts in [true, false] { for a in picture.actors { if a.casts == casts { c.put(a, picture.between, mut p) } } }
+    for h in picture.held {
+        let .Some((place, turn)) = c.hand(h.by, h.joint, h.hangs, picture.between) else { continue }
+        let t = h.thing
+        t.at = place.plus(turn.apply(h.thing.at))
+        t.turn = h.thing.turn.then(turn)
+        picture.things.push(t)
+    }
+    for b in picture.borne {
+        let .Some((place, turn)) = c.hand(b.by, b.joint, b.hangs, picture.between) else { continue }
+        let l = b.lamp
+        l.at = place.plus(turn.apply(b.lamp.at))
+        picture.lamps.push(l)
+    }
+    // before the painter hands the sprites over
+    for s in picture.sprites_on {
+        let .Some((place, turn)) = c.hand(s.by, s.joint, s.hangs, picture.between) else { continue }
+        let k = s.sprite
+        k.at = place.plus(turn.apply(s.sprite.at))
+        k.tail = place.plus(turn.apply(s.sprite.tail))
+        picture.sprites.push(k)
+    }
+    for l in picture.lines {
+        let .Some(from) = c.end(l.from, picture.between) else { continue }
+        let .Some(to) = c.end(l.to, picture.between) else { continue }
+        picture.sprites.push(l.sprite(from, to))
+    }
+}
+/// Where one end of a line is in the world. None while its figure's file isn't there.
+priv fn Cast.end(mut c: Cast, e: kit.End, between: f32) -> Option<kit.Vec3> {
+    let .Some(by) = e.by else { return .Some(e.at) }
+    let .Some((place, turn)) = c.hand(by, e.joint, e.hangs, between) else { return .None }
+    .Some(place.plus(turn.apply(e.at)))
+}
+/// Where a joint is, and how what is there is turned. None while the figure's file isn't there.
+priv fn Cast.hand(mut c: Cast, by: kit.Actor, name: str, hangs: bool, between: f32) -> Option<(kit.Vec3, kit.Turn)> {
+    let .Some(r) = c.stand_up(by, between) else { return .None }
+    let g = c.roles[r].guest[0]
+    let joint = g.body.joint(name)
+    if !joint.is_there() { return .None }
+    let m = g.figure.holds(g.body, joint).m
+    // the hand's axes are the figure's at rest; ahead is -z in the kit, and the file's front there
+    // what hangs has the figure's way and is upright
+    let turn = if hangs { kit.turn_about(kit.UP, by.seen(between).yaw) } else { file_way(by.front).then(turn_of(m)) }
+    .Some((kit.vec3(m[3], m[7], m[11]), turn))
+}
+/// The pose of an actor in this moment. Which role it has, unless its file isn't there.
+fn Cast.stand_up(mut c: Cast, a: kit.Actor, between: f32) -> Option<u64> {
+    let s = a.seen(between)
+    let .Some(r) = c.role(s.file) else { return .None }
+    if c.roles[r].guest.is_empty() { return .None }
+    let (low, tall) = (c.roles[r].guest[0].low, c.roles[r].guest[0].tall)
+    let size: f32 = if s.tall > 0.0 && tall > 0.000001 { s.tall / tall } else { 1.0 }
+    let feet: f32 = if s.tall > 0.0 && tall > 0.000001 { low * size } else { 0.0 }
+    let way = kit.way_of(s.yaw, 0.0)
+    let act = figure.Act {
+        cues: cues_of(s.clips)
+        over: [figure.Over { from: l.joint.clone(), cues: cues_of(l.clips), shows: l.shows, fade: s.fade.to_f64() } for l in s.limbs]
+        gazes: [figure.Gaze { joint: l.joint.clone(), to: m3(l.to), much: l.much } for l in s.looks]
+    }
+    c.roles[r].guest[0].figure.size = size
+    c.roles[r].guest[0].figure.at = model.Vec3 { x: s.at.x, y: s.at.y - feet, z: s.at.z }
+    c.roles[r].guest[0].figure.front = m3(a.front)
+    c.roles[r].guest[0].figure.turn = figure.facing(model.Vec3 { x: way.x, y: 0.0, z: way.z }).times(figure.facing(m3(a.front)).inverse())
+    c.roles[r].guest[0].pose(act)
+    .Some(r)
+}
+priv fn cues_of(clips: [kit.SeenClip]) -> Vec<figure.Cue> { [figure.Cue { clip: q.clip.clone(), at: q.at, share: q.share, once: q.once } for q in clips] }
+priv fn Guest.pose(mut g: Guest, act: figure.Act) { g.figure.act(g.body, act) }
+priv fn Cast.put(mut c: Cast, a: kit.Actor, between: f32, mut p: Painter) {
+    let .Some(r) = c.stand_up(a, between) else { return }
+    let number = (c.looks.len() / 4).to_u32()
+    let g = c.roles[r].guest[0]
+    if !c.crew.put(g.kind, g.body, g.figure, number) { p.says("There are more figures in the picture than a graphics card can hold.") ; return }
+    let (tint, glow) = (a.color.light(), a.glow.clamp(-1.0, 1000.0))
+    for x in [tint.x, tint.y, tint.z, glow] { c.looks.push(x) }
+    let size = g.figure.size
+    if a.casts { c.standing.push((kit.vec3(g.figure.at.x, g.figure.at.y + (g.low + g.tall * 0.5) * size, g.figure.at.z), g.tall * size)) }
+    // with `lights: false` it glows all the same, by its looks
+    for w in g.glows {
+        if !a.lights { break }
+        let at = g.figure.glows_at(w)
+        // seen from any side it is about a quarter of its surface
+        let gain = w.area * size * size * 0.25 * MADE_TO_SHINE * (1.0 + glow)
+        shine(kit.vec3(at.x, at.y, at.z), kit.vec3(w.light[0], w.light[1], w.light[2]).stretched(tint).times(gain), w.reach * size * 0.5, mut c.shining)
+    }
+    if a.casts { c.roles[r].guest[0].casting += 1 }
+}
+priv fn m3(v: kit.Vec3) -> model.Vec3 { model.Vec3 { x: v.x, y: v.y, z: v.z } }
+/// From the kit's axes, where ahead is -z, to those of a file whose front is `front`.
+priv fn file_way(front: kit.Vec3) -> kit.Turn { let f = front.level().unit_or(kit.vec3(0.0, 0.0, 1.0)) ; kit.turn_about(kit.UP, std.f32.atan2(-f.x, -f.z)) }
+/// The turn in a place that is stretched the same in all directions.
+fn turn_of(m: [f32; 12]) -> kit.Turn {
+    let x = kit.vec3(m[0], m[4], m[8]).unit_or(kit.RIGHT)
+    // square to each other, also where a joint is a little askew
+    let z = x.cross(kit.vec3(m[1], m[5], m[9])).unit_or(kit.vec3(0.0, 0.0, 1.0))
+    let y = z.cross(x)
+    let (a, b, c) = (x.x, y.y, z.z)
+    // the largest of the four is what the others are divided by
+    let t = if a + b + c > 0.0 { kit.Turn { x: y.z - z.y, y: z.x - x.z, z: x.y - y.x, w: 1.0 + a + b + c } }
+        else if a >= b && a >= c { kit.Turn { x: 1.0 + a - b - c, y: y.x + x.y, z: z.x + x.z, w: y.z - z.y } }
+        else if b >= c { kit.Turn { x: y.x + x.y, y: 1.0 + b - a - c, z: z.y + y.z, w: z.x - x.z } }
+        else { kit.Turn { x: z.x + x.z, y: z.y + y.z, z: 1.0 + c - a - b, w: x.y - y.x } }
+    t.tidy()
+}
+
+impl Others for Cast {
+    fn lights(o: Self) -> Vec<Light> { [Light { at: l.at, reach: l.reach, light: l.light, size: l.size } for l in o.shining] }
+    fn stand(o: Self) -> Vec<(kit.Vec3, f32)> { o.standing.clone() }
+    fn send(mut o: Self, mut p: Painter) {
+        let many = (o.looks.len() / 4).to_u32()
+        let anew = o.crew.grows() || many > o.room
+        // a group before what is in it
+        if anew { p.out.free(FIGURE_GROUP) ; p.out.free(FIGURE_MIRROR_GROUP) }
+        let _ = o.crew.send(mut p.out)
+        if many > o.room { o.widen(many * 2, mut p) }
+        if anew { o.group(mut p) }
+        if many == 0 { return }
+        let b = std.bytes.Bytes.with_capacity(o.looks.len() * 4)
+        for x in o.looks { b.push_u32_le(x.to_bits()) }
+        p.out.write_buffer(LOOKS, 0, b.view_of())
+    }
+    fn shade(o: Self, mut p: Painter) { o.draw(2, true, mut p) }
+    fn shade_lamp(o: Self, mut p: Painter) { o.draw(3, true, mut p) }
+    fn form(o: Self, mut p: Painter) { o.draw(1, false, mut p) }
+    fn light(o: Self, mut p: Painter) { o.draw(0, false, mut p) }
+    fn mirror(o: Self, mut p: Painter) { o.draw(4, false, mut p) }
+}
+priv fn Cast.draw(c: Cast, pipeline: u32, shadow: bool, mut p: Painter) {
+    if c.crew.parts().is_empty() { return }
+    p.out.use_pipeline(FIGURE_PIPELINES + pipeline)
+    p.out.use_group(0, if pipeline == 4 { FIGURE_MIRROR_GROUP } else { FIGURE_GROUP })
+    if pipeline == 0 { p.out.use_group(3, if p.ease.corners { SEEN_GROUP } else { OPEN_GROUP }) }
+    for part in c.crew.parts() {
+        for r in c.roles {
+            if r.guest.is_empty() || r.guest[0].kind != part.kind { continue }
+            let g = r.guest[0]
+            let many = if shadow { g.casting } else { part.many }
+            if many == 0 { continue }
+            if pipeline == 0 || pipeline == 4 {
+                let set: Option<u64> = if part.material is .Some(i) { g.sets[i] } else { .None }
+                p.out.use_group(2, if set is .Some(s) { p.sets[s].group } else { NO_PICTURES })
+            }
+            p.out.vertices(0, g.corners, 0)
+            p.out.vertices(1, c.crew.skin(part.kind), 0)
+            p.out.vertices(2, c.crew.list(), part.from)
+            p.out.indices(c.crew.indices(part.kind), 0)
+            p.out.draw_indexed(part.count, many, part.first_index, 0, 0)
+        }
+    }
+    // the things behind them have the frame alone
+    p.out.use_group(0, if pipeline == 4 { MIRROR_FRAME_GROUP } else { FRAME_GROUP })
+}

@@ -1,0 +1,25 @@
+wait 1s
+tap switch
+expect dog = daisy
+expect state = menu
+tap begin
+expect race = false
+hold left+up 12
+hold up 53
+expect shells = 1
+tap switch
+expect dog = zarah
+expect shells = 1
+hold jump+right 12
+expect grounded = false
+hold right 45
+expect grounded = true
+expect sound.jump = 1
+tap switch
+expect dog = daisy
+expect shells = 1
+tap restart
+expect shells = 0
+expect dog = daisy
+tap menu
+expect state = menu

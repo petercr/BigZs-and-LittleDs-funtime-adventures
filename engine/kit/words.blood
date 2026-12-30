@@ -1,0 +1,140 @@
+/// Text and boxes on top of the picture, fixed to its corners and edges and never to pixels.
+///
+///     p.words.text(.TopLeft, 3.0, 3.0, 5.0, kit.rgb(0xFFFFFF), "Lamps ${g.lamps}")
+///     p.words.bar(.BottomLeft, 3.0, 3.0, 30.0, 2.5, g.health, kit.rgb(0xE04040))
+///
+/// All lengths are hundredths of the picture's shorter side, so everything keeps its place and its share of the picture
+/// on every screen. x and y go inwards from the corner or edge; from a middle they go right and down. That same corner
+/// (or middle) of the box or the text is put there. Later ones lie on top.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub enum Corner { TopLeft, Top, TopRight, Left, Middle, Right, BottomLeft, Bottom, BottomRight }
+
+priv fn corner_name(c: Corner) -> str {
+    match c {
+        .TopLeft => "tl", .Top => "t", .TopRight => "tr", .Left => "l", .Middle => "c", .Right => "r"
+        .BottomLeft => "bl", .Bottom => "b", .BottomRight => "br"
+    }
+}
+/// Which share of the way across and down it is: 0, a half or 1.
+priv fn corner_share(c: Corner) -> (f32, f32) {
+    match c {
+        .TopLeft => (0.0, 0.0), .Top => (0.5, 0.0), .TopRight => (1.0, 0.0)
+        .Left => (0.0, 0.5), .Middle => (0.5, 0.5), .Right => (1.0, 0.5)
+        .BottomLeft => (0.0, 1.0), .Bottom => (0.5, 1.0), .BottomRight => (1.0, 1.0)
+    }
+}
+
+/// Where a box comes to lie, in pixels from the top left: x, y, width, height. For hosts that draw boxes themselves,
+/// and for finding out whether the mouse is over one.
+pub fn placed(corner: Corner, x: f32, y: f32, w: f32, h: f32, width: f32, height: f32) -> [f32; 4] {
+    let unit = width.min(height) / 100.0
+    let (sx, sy) = corner_share(corner)
+    // from the right and from the bottom, inwards is backwards
+    let (dx, dy) = (if sx == 1.0 { -x } else { x }, if sy == 1.0 { -y } else { y })
+    [width * sx + (dx - w * sx) * unit, height * sy + (dy - h * sy) * unit, w * unit, h * unit]
+}
+
+/// What is to be written, as the host reads it: one thing a line (cli/CONTRACT.md, "Text and boxes").
+pub struct Words {
+    priv lines: str
+    /// Whether something in it was no number and became 0; `Picture.mend` tells of it.
+    priv odd: bool = false
+    /// The game writes with a font of its own, so the measures below don't hold. It is set once and stays.
+    priv own_letters: bool = false
+}
+
+pub fn Words.new() -> Words { Words { lines: "" } }
+/// Whether a number in it was infinite or none at all.
+pub fn Words.is_odd(w: Words) -> bool { w.odd }
+pub fn Words.clear(mut w: Words) { w.lines = "" ; w.odd = false }
+pub fn Words.lines(w: Words) -> view str from { w } { w.lines }
+
+/// Numbers for the host: at most three decimals, and 0 for what is none.
+priv fn Words.put(mut w: Words, x: f32) {
+    if !x.is_finite() { w.odd = true }
+    w.lines.push(" ")
+    std.text.push_f32(mut w.lines, if x.is_finite() { x.clamp(-10000.0, 10000.0) } else { 0.0 }, 3)
+}
+
+/// `round`: the radius of its corners.
+pub fn Words.box(mut w: Words, corner: Corner, x: f32, y: f32, wide: f32, high: f32, round: f32, color: Color) {
+    w.lines.push("box ")
+    w.lines.push(corner_name(corner))
+    for v in [x, y, long(wide), long(high), long(round)] { w.put(v) }
+    w.lines.push(" ")
+    w.lines.push(color.hex())
+    w.lines.push("\n")
+}
+/// One line of text, `size` high. A line end in it becomes a space.
+pub fn Words.text(mut w: Words, corner: Corner, x: f32, y: f32, size: f32, color: Color, text: str) {
+    w.lines.push("text ")
+    w.lines.push(corner_name(corner))
+    for v in [x, y, long(size)] { w.put(v) }
+    w.lines.push(" ")
+    w.lines.push(color.hex())
+    w.lines.push(" ")
+    for c in text.chars() { std.text.push_scalar(mut w.lines, if c < 32 { 32 } else { c }) }
+    w.lines.push("\n")
+}
+/// How wide a text of this size comes out, in the same hundredths, so that a box can be made to fit:
+///
+///     let wide = p.words.width(5.0, says) ?? 60.0
+///     p.words.box(.Bottom, 0.0, 6.0, wide + 6.0, 9.0, 2.0, kit.rgb(0x101418).faded(0.7))
+///     p.words.text(.Bottom, 0.0, 8.0, 5.0, kit.rgb(0xFFFFFF), says)
+///
+/// It adds up the letters. The page moves pairs like AV together and a few like LA apart, so a text comes out a little
+/// narrower than this, up to 7 hundredths in capitals, or a hair wider, at most 3 hundredths of its size for such a pair.
+/// So leave some room beside it. Letters outside of Western Europe's are only guessed.
+/// `.None` when the game has a font of its own, for its letters are not known here.
+pub fn Words.width(w: Words, size: f32, text: str) -> Option<f32> {
+    if w.own_letters { return .None }
+    if !size.is_finite() { return .Some(0.0) }
+    let size = size.clamp(0.0, 10000.0)
+    let (sum, many) = (0.0f32, 0.0f32)
+    for c in text.chars() {
+        let wide = letter_wide(c)
+        sum += wide
+        // a soft hyphen isn't seen and takes no room
+        if wide > 0.0 { many += 1.0 }
+    }
+    // the page sets large words closer: `.title` in cli/web/index.html, from size 7 on
+    .Some(size * (if size >= 7.0 { sum - 20.0 * many } else { sum }) / 1000.0)
+}
+/// A letter's width in thousandths of the size, with the space the page leaves behind it.
+priv fn letter_wide(c: u32) -> f32 {
+    // a line end and its like are written as a space
+    if c < 32 { return WIDE[0].to_f32() }
+    if c < 127 { return WIDE[(c - 32).to_u64()].to_f32() }
+    if c >= 160 && c < 256 { return WIDE_MARKED[(c - 160).to_u64()].to_f32() }
+    // what the font may not have: the widest letter of the alphabet, and more for Chinese signs and little pictures
+    if c < 0x1100 { 900.0 } else { 1400.0 }
+}
+/// Measured in the browser with cli/web/letters.ttf and the page's style for `.text`; cli/tests/widths.test.mjs does it again.
+/// From the space to `~`; the figures are all equally wide.
+priv const WIDE: [u16; 95] = [
+    215, 317, 330, 657, 516, 817, 650, 168, 313, 313, 395, 480, 247, 379, 257, 432, 522, 522, 522, 522, 522, 522, 522, 522,
+    522, 522, 319, 281, 480, 480, 480, 471, 804, 567, 557, 548, 560, 528, 504, 552, 572, 258, 527, 564, 508, 642, 603, 559,
+    541, 536, 552, 528, 531, 572, 555, 786, 553, 543, 495, 381, 432, 381, 454, 472, 228, 493, 513, 492, 513, 499, 348, 505,
+    506, 250, 246, 493, 234, 762, 506, 505, 517, 517, 357, 461, 343, 504, 475, 692, 481, 461, 427, 349, 195, 349, 516
+]
+/// From the hard space, 160, to 255: signs, and letters with marks.
+priv const WIDE_MARKED: [u16; 96] = [
+    215, 317, 492, 576, 566, 622, 195, 464, 376, 836, 320, 507, 480, 0, 456, 353, 383, 480, 313, 314, 228, 511, 568, 235,
+    165, 187, 339, 507, 773, 756, 856, 471, 567, 567, 567, 567, 567, 567, 856, 548, 528, 528, 528, 528, 258, 258, 258, 258,
+    606, 603, 559, 559, 559, 559, 559, 428, 624, 572, 572, 572, 572, 543, 531, 524, 492, 492, 492, 492, 492, 492, 770, 492,
+    498, 498, 498, 498, 220, 220, 220, 220, 508, 506, 503, 503, 503, 503, 503, 480, 512, 506, 506, 506, 506, 461, 505, 461
+]
+/// A bar that is full at 1 and empty at 0, on a dark ground. It fills from the left.
+pub fn Words.bar(mut w: Words, corner: Corner, x: f32, y: f32, wide: f32, high: f32, full: f32, color: Color) {
+    let wide = long(wide)
+    if !full.is_finite() { w.odd = true }
+    let k = if full.is_finite() { full.clamp(0.0, 1.0) } else { 0.0 }
+    w.box(corner, x, y, wide, high, high * 0.3, rgb(0x101418).faded(0.6))
+    if k == 0.0 { return }
+    let (sx, _) = corner_share(corner)
+    // its left end stays where it is, whichever corner it is fixed to
+    let shift = wide * (1.0 - k) * sx
+    w.box(corner, if sx == 1.0 { x + shift } else { x - shift }, y, wide * k, high, high * 0.3, color)
+}

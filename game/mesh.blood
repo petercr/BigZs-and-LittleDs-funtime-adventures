@@ -1,0 +1,89 @@
+namespace game
+
+fn beach_meshes(level: u32) -> Vec<kit.Mesh> {
+    let grass = kit.Mesh.new()
+    let dice = kit.dice(41,"sea oats")
+    for _ in 0..8u32 {
+        let at = sand(dice.range_f32(-0.43,0.43),dice.range_f32(-0.34,0.34))
+        let height = dice.range_f32(0.13,0.43)
+        kit.tuft(mut grass,mut dice,at,height,if level == 0 { 5 } else { 10 },kit.rgb(0x659A32),kit.rgb(0xE1C354))
+    }
+    [island(),grass,paw(),canopy(),kit.ball_mesh(9),beach_ball()]
+}
+
+fn radial(angle: f32) -> kit.Vec3 { sand(angle.sin(),angle.cos()) }
+
+// Flat up to the playable edge, then a damp lip and a sloping seabed.
+fn island() -> kit.Mesh {
+    let m = kit.Mesh.new()
+    let _ = m.painted(kit.Vec3 {},kit.UP,kit.rgb(0xFFE1A1).light())
+    let n: u32 = 128
+    for (scale,y,colour) in [(0.55f32,0.0f32,0xFFDF9Eu32),(0.91,0.0,0xF4CC86),(1.02,0.0,0xF9D79D),(1.058,-0.047,0xD3A065),(1.115,-0.16,0xDBB37A),(1.4,-0.82,0x9FC8A0),(1.9,-2.55,0x338FA2),(3.2,-5.0,0x24789C)] {
+        for k in 0..n {
+            let a = k.to_f32()*std.f32.TAU/n.to_f32()
+            let r = scale + (0.011*(a*7.0).sin()+0.006*(a*17.0).sin())
+            let at = kit.vec3(13.5*a.sin()*r,y,8.85*a.cos()*r)
+            let index = m.painted(at,kit.UP,kit.rgb(colour).light().times(0.97+0.045*(a*11.0).sin()))
+            let next = if k+1 == n { index+1-n } else { index+1 }
+            if index <= n { m.join(0,index,next) } else {
+                m.join(index-n,index,next)
+                m.join(index-n,next,next-n)
+            }
+        }
+    }
+    m
+}
+
+fn paw() -> kit.Mesh {
+    let m = kit.Mesh.new()
+    for (x,z,r) in [(0.0f32,0.015f32,0.045f32),(-0.05,-0.018,0.015),(-0.019,-0.046,0.017),(0.019,-0.046,0.017),(0.05,-0.018,0.015)] {
+        let c = sand(x,z)
+        for j in 0..10u32 {
+            let a = j.to_f32()*std.f32.TAU/10.0
+            m.triangle(c,c.plus(radial(a).times(r)),c.plus(radial(a+0.62832).times(r)))
+        }
+    }
+    m
+}
+
+fn canopy() -> kit.Mesh {
+    let m = kit.Mesh.new()
+    for k in 0..60u32 {
+        let color = if k/5%2 == 0 { kit.rgb(0xFF4D44) } else { kit.rgb(0xFFF6D5) }
+        for edge in [k,k+1] {
+            let a = edge.to_f32()*std.f32.TAU/60.0
+            let out = radial(a)
+            let scallop = ((edge%5).to_f32()*0.62832).sin()
+            for (r,y) in [(0.0f32,0.57f32),(0.54,0.43),(1.04,0.12),(1.06,0.03-0.1*scallop)] {
+                let normal = kit.UP.plus(out.times(r)).unit()
+                let i = m.painted(out.times(r).plus(kit.UP.times(y+0.025*scallop*r)),normal,color.light())
+                if edge > k && r > 0.0 {
+                    if r > 0.55 { m.join(i-5,i,i-1) ; m.join(i-5,i-1,i) }
+                    m.join(i-5,i-4,i)
+                    m.join(i-5,i,i-4)
+                }
+            }
+        }
+    }
+    m
+}
+
+fn beach_ball() -> kit.Mesh {
+    let m = kit.Mesh.new()
+    let stripes: [u32;8] = [0xFF5144,0xFFFAE1,0x20BCDA,0xFFFAE1,0xFFB615,0xFFFAE1,0x53CD81,0xFFFAE1]
+    for j in 0..40u32 {
+        for edge in [j,j+1] {
+            for k in 0..=20u32 {
+                let a = k.to_f32()*std.f32.PI/20.0
+                let n = radial(edge.to_f32()*std.f32.TAU/40.0).times(a.sin()).minus(kit.UP.times(a.cos()))
+                let color = if k == 0 || k == 20 { 0xFFFFEDu32 } else { stripes[(j/5).to_u64()] }
+                let i = m.painted(n.times(0.5),n,kit.rgb(color).light())
+                if edge > j && k > 0 {
+                    if k > 1 { m.join(i-22,i-1,i) }
+                    if k < 20 { m.join(i-22,i,i-21) }
+                }
+            }
+        }
+    }
+    m
+}
