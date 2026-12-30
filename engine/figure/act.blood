@@ -10,14 +10,23 @@ pub struct Cue { pub clip: str, pub at: f64, pub share: f32 = 1.0, pub once: boo
 /// and if that is short, it also comes faster than its share, so that it is seen in full.
 pub struct Over { pub from: str, pub cues: Vec<Cue>, pub shows: f32 = 1.0, pub fade: f64 = 0.2 }
 /// A joint whose front goes towards a place in the world, `most` radians at most away from the clip, and only so `much` of the way, 0 to 1.
-pub struct Gaze { pub joint: str, pub to: model.Vec3, pub much: f32 = 1.0, pub most: f32 = 1.2 }
+/// With a tip, turns the limb so that this joint further out points that way.
+pub struct Gaze { pub joint: str, pub tip: Option<str> = .None, pub to: model.Vec3, pub much: f32 = 1.0, pub most: f32 = 1.2 }
+
+/// A morph target weight in an `Act`, by its name in the file: 0 rest, 1 full, clamped to -4..4.
+pub struct Morph { pub name: str, pub weight: f32 }
 
 /// What a figure does in one picture. The shares of `cues` add up to 1.
-pub struct Act { pub cues: Vec<Cue>, pub over: Vec<Over> = [], pub gazes: Vec<Gaze> = [] }
+pub struct Act { pub cues: Vec<Cue>, pub over: Vec<Over> = [], pub gazes: Vec<Gaze> = [], pub reaches: Vec<Reach> = [], pub floors: Vec<Floor> = [], pub morphs: Vec<Morph> = [] }
 
 /// Poses it. `at`, `turn` and `size` are the figure's, as ever. What isn't in the file is left out: `Body.lacks` says what.
 pub fn Figure.act(mut f: Figure, b: Body, a: Act) {
     if f.mark != b.mark { return }
+    f.clips_of(b, a)
+    if !a.floors.is_empty() { f.grounded(b, a, b.feet()) }
+    f.reaching(b, a.reaches)
+}
+fn Figure.clips_of(mut f: Figure, b: Body, a: Act) {
     f.mix.clear(b.model)
     for q in a.cues { f.cue(b, q, part(q.share)) }
     // what hangs further out is laid on later
@@ -33,12 +42,19 @@ pub fn Figure.act(mut f: Figure, b: Body, a: Act) {
     }
     f.mix.apply(b.model, .Sum, mut f.pose)
     for (at, much) in f.shapes { f.pose.morphs[at] = much }
+    for m in a.morphs {
+        let .Some((slots, x)) = b.shape_slots(m.name, m.weight) else { continue }
+        for at in slots { f.pose.morphs[at] = x }
+    }
     f.aims.clear()
+    if !a.floors.is_empty() { f.lay_out(b, true) ; return }
     for g in a.gazes {
         let .Some(joint) = b.model.find_node(g.joint) else { continue }
         let much = part(g.much)
         if much <= 0.0 { continue }
-        f.aim(Aim { joint, next: .None, to: .Some(g.to), most: g.most, much })
+        let next: Option<u64> = if g.tip is .Some(name) { b.model.find_node(name) } else { .None }
+        if g.tip.is_some() && next.is_none() { continue }
+        f.aim(Aim { joint, next, to: .Some(g.to), most: g.most, much })
     }
     // parents first: a neck starts from where its chest really is, however much of its way that goes
     f.lay_out(b, true)
@@ -81,13 +97,23 @@ pub fn Body.lacks(b: Body, a: Act, file: str) -> Option<Trouble> {
     let clips: Vec<str> = [q.clip.clone() for q in a.cues]
     let joints: Vec<str> = []
     for o in a.over { joints.push(o.from.clone()) ; for q in o.cues { clips.push(q.clip.clone()) } }
-    for g in a.gazes { joints.push(g.joint.clone()) }
-    b.lacks_names(clips, joints, file)
+    for g in a.gazes { joints.push(g.joint.clone()) ; if g.tip is .Some(name) { joints.push(name.clone()) } }
+    for r in a.reaches { joints.push(r.root.clone()) ; joints.push(r.tip.clone()) ; if r.on is .Some(n) { joints.push(n.clone()) } }
+    let trouble = b.lacks_names(clips, joints, file)
+    if trouble.is_some() { return trouble }
+    b.lacks_morphs([m.name.clone() for m in a.morphs], file)
 }
 /// The same for names alone: all that a game ever asked for, for example.
 pub fn Body.lacks_names(b: Body, clips: [str], joints: [str], file: str) -> Option<Trouble> {
     for n in clips { if b.model.find_clip(n).is_none() { return .Some(missing("clip", n, file, b.clips())) } }
     for n in joints { if b.model.find_node(n).is_none() { return .Some(missing("joint", n, file, b.joints())) } }
+    .None
+}
+/// The same for morph targets: all shapes a game ever asked for.
+pub fn Body.lacks_morphs(b: Body, shapes: [str], file: str) -> Option<Trouble> {
+    if shapes.is_empty() { return .None }
+    let have = b.shapes()
+    for n in shapes { if !have.contains(n) { return .Some(missing("shape", n, file, have)) } }
     .None
 }
 /// The same for a single joint, one that has to hold something for example.
@@ -198,3 +224,16 @@ priv fn Glow.strong(g: Glow) -> f32 { (g.light[0] + g.light[1] + g.light[2]) * g
 priv fn weight(skin: [u8], vertex: u64, k: u64) -> u32 { let at = vertex * model.SKIN_BYTES + 4 + k * 2 ; skin[at].to_u32() | (skin[at + 1].to_u32() << 8) }
 /// Where a glow is in the world now.
 pub fn Figure.glows_at(f: Figure, g: Glow) -> model.Vec3 { f.place(g.joint).point(g.at) }
+
+/// The joints of a pose, for others of the same body that do the same in the same moment: `act` once, `stance`, and `stand_as` for each of the others,
+/// whose place, turn and size are their own.
+pub struct Stance { priv places: Vec<model.Affine>, priv own: model.Box3, priv mark: u64 }
+pub fn Figure.stance(f: Figure, b: Body) -> Stance { Stance { places: f.places.clone(), own: b.model.bounds(f.places), mark: f.mark } }
+/// Nothing when the stance is another body's.
+pub fn Figure.stand_as(mut f: Figure, s: Stance) {
+    if f.mark != s.mark { return }
+    f.places.clear()
+    for p in s.places { f.places.push(p) }
+}
+/// `around`, for a figure that stands as this.
+pub fn Figure.around_as(f: Figure, s: Stance) -> model.Box3 { if s.own.is_empty() || f.mark != s.mark { model.Box3 {} } else { s.own.moved(f.stands()) } }

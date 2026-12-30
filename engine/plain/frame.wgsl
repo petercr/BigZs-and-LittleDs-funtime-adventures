@@ -21,7 +21,7 @@ struct Frame {
   nebula: vec4f,
   // width and height of the light, which may be larger than the screen, and one divided by each
   size: vec4f,
-  // the water's colour, and how high its waves go; its height above the camera, whether there is any, how clear it is
+  // the water's colour, and how high its waves go; its height above the camera, whether there is any, how clear it is, and shore foam (0..2)
   sea: vec4f,
   sea_at: vec4f,
   // two for each lamp: its place and reach, its light and how big it is
@@ -35,6 +35,24 @@ struct Frame {
   laid: array<vec4f, 16>,
   // light in dusty air: how much of it a metre scatters, how far one looks, in how many looks (beams.wgsl)
   beams: vec4f,
+  // point to keep in sight, relative to the eye, and radius there (zero when off)
+  see: vec4f,
+  // which way the wind blows (x, z), how strong, and how much of that comes in gusts; where the camera is in the world (wind.wgsl)
+  wind: vec4f,
+  eye: vec4f,
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 
+
+// Use the same test for depth and light. The screen-parallel plane through
+// the point keeps the hole round even when the point is off centre.
+fn opens_here(place: vec3f, pixel: vec2f) -> bool {
+  if (frame.see.w <= 0.0 || frame.wet.z > 1.5) { return false; }
+  let front = dot(place, frame.ahead.xyz);
+  let target_depth = dot(frame.see.xyz, frame.ahead.xyz);
+  if (front <= 0.0 || front >= target_depth) { return false; }
+  let away = length(place * (target_depth / front) - frame.see.xyz) / frame.see.w;
+  // Only the narrow rim is stippled. Keep its pattern fixed on the screen.
+  let grain = fract(52.9829189 * fract(dot(floor(pixel), vec2f(0.06711056, 0.00583715))));
+  return grain >= smoothstep(0.84, 0.98, away);
+}

@@ -30,6 +30,7 @@ priv fn odd_thing(t: Thing) -> str {
     if !whole3(t.size) { return "has the size ${say(t.size)}" }
     if !(whole(t.turn.x) && whole(t.turn.y) && whole(t.turn.z) && whole(t.turn.w)) { return "has a turn of (${t.turn.x}, ${t.turn.y}, ${t.turn.z}, ${t.turn.w})" }
     if !(whole(t.glow) && whole(t.rough) && whole(t.metal)) { return "has a glow of ${t.glow}, rough ${t.rough} and metal ${t.metal}" }
+    if !whole(t.sway) { return "has a sway of ${t.sway}" }
     ""
 }
 /// The same for a figure: where it stands, and what it is painted with.
@@ -50,6 +51,7 @@ priv fn odd_held(h: Held) -> str {
 priv fn odd_lamp(l: Lamp) -> bool { !(whole3(l.at) && whole(l.reach) && whole(l.bright) && whole(l.clear)) }
 priv fn odd_sprite(s: Sprite) -> bool { !(whole3(s.at) && whole3(s.tail) && whole(s.size) && whole(s.bright) && whole(s.fade) && whole(s.kind)) }
 priv fn odd_sign(s: Sign) -> bool { !(whole3(s.at) && whole(s.turn.x) && whole(s.turn.y) && whole(s.turn.z) && whole(s.turn.w) && whole(s.wide) && whole(s.high) && whole(s.size) && whole(s.glow)) }
+priv fn odd_label(l: Label) -> bool { !(whole3(l.at) && whole(l.size)) }
 priv fn odd_line(l: Line) -> bool { !(whole3(l.from.at) && whole3(l.to.at) && whole(l.width) && whole(l.bright) && whole(l.fade)) }
 /// What is wrong with the figures at the ends of a line, or nothing.
 priv fn odd_ends(l: Line) -> str {
@@ -84,6 +86,14 @@ fn Picture.mend_figures(mut p: Picture) -> str {
         else if !by.is_empty() { complain(mut why, "The lamp at \"${b.joint}\" is carried by a figure that $by. $WHY") }
     }
     p.borne.retain { b => !odd_lamp(b.lamp) && odd_actor(b.by).is_empty() }
+    for s in p.sweeps {
+        if !whole3(s.base) || !whole3(s.tip) || !whole(s.bright) {
+            complain(mut why, "The sweep at \"${s.joint}\" runs from ${say(s.base)} to ${say(s.tip)} and is ${s.bright} bright. $WHY")
+        } else if !odd_actor(s.by).is_empty() {
+            complain(mut why, "The sweep at \"${s.joint}\" goes with a figure that ${odd_actor(s.by)}. $WHY")
+        }
+    }
+    p.sweeps.retain { s => whole3(s.base) && whole3(s.tip) && whole(s.bright) && odd_actor(s.by).is_empty() }
     for s in p.sprites_on {
         let by = odd_actor(s.by)
         if odd_sprite(s.sprite) { complain(mut why, "The ${s.sprite.look} at \"${s.joint}\" of a figure is at ${say(s.sprite.at)} from it, comes from ${say(s.sprite.tail)}, is ${s.sprite.size} big and ${s.sprite.bright} bright. $WHY") }
@@ -132,6 +142,11 @@ pub fn Picture.mend(mut p: Picture, last: Camera) -> str {
         if odd_sign(s) { complain(mut why, "Sign $i in the picture stands at ${say(s.at)}, is ${s.wide} by ${s.high} m, size ${s.size} and glow ${s.glow}. $WHY") }
     }
     p.signs.retain { s => !odd_sign(s) }
+    for i in 0..p.labels.len() {
+        let l = p.labels[i]
+        if odd_label(l) { complain(mut why, "Label $i in the picture stands at ${say(l.at)} with size ${l.size}. $WHY") }
+    }
+    p.labels.retain { l => !odd_label(l) }
     p.between = mended(mut why, "between", p.between, 1.0)
     p.shade = mended(mut why, "shade", p.shade, 0.45)
     p.stars = mended(mut why, "stars", p.stars, 0.0)
@@ -145,12 +160,19 @@ pub fn Picture.mend(mut p: Picture, last: Camera) -> str {
     p.mist = mended(mut why, "mist", p.mist, 0.0)
     p.mist_level = mended(mut why, "mist_level", p.mist_level, 0.0)
     p.mist_high = mended(mut why, "mist_high", p.mist_high, 2.0)
+    if p.see is .Some(s) && !(whole3(s.at) && whole(s.wide) && s.wide > 0.0) {
+        complain(mut why, "The picture's `see` is at ${say(s.at)} and ${s.wide} metres wide. Give it a finite place and a width above zero.")
+        p.see = .None
+    }
     if p.wet is .Some(w) && !(whole(w.level) && whole(w.much)) { complain(mut why, "The picture's `wet` floor lies at ${w.level} and is ${w.much} wet. $WHY") ; p.wet = .None }
     if p.beams is .Some(b) && !(whole(b.much) && whole(b.reach)) { complain(mut why, "The picture's `beams` are ${b.much} thick and reach ${b.reach} m. $WHY") ; p.beams = .None }
     if p.reflect is .Some(r) && !(whole(r.mix) && whole(r.bright) && whole(r.yaw)) { complain(mut why, "The picture's `reflect` mixes by ${r.mix}, is ${r.bright} bright and turned by ${r.yaw}. $WHY") ; p.reflect = .None }
-    if p.sea is .Some(s) && !(whole(s.level) && whole(s.waves) && whole(s.clear)) { complain(mut why, "The picture's `sea` stands at ${s.level}, with waves of ${s.waves} and ${s.clear} metres clear. $WHY") ; p.sea = .None }
+    if !(whole3(p.wind.way) && whole(p.wind.strong) && whole(p.wind.gusts)) { complain(mut why, "The picture's `wind` goes ${say(p.wind.way)}, ${p.wind.strong} strong with ${p.wind.gusts} of gusts. $WHY") ; p.wind = Wind {} }
+    if p.sea is .Some(s) && !(whole(s.level) && whole(s.waves) && whole(s.clear) && whole(s.foam)) { complain(mut why, "The picture's `sea` stands at ${s.level}, with waves of ${s.waves}, ${s.clear} metres clear and foam ${s.foam}. $WHY") ; p.sea = .None }
     if !whole3(p.sun) { complain(mut why, "The picture's `sun` is ${say(p.sun)}. $WHY") ; p.sun = UP }
-    if p.words.is_odd() { complain(mut why, "A text, a box or a bar in the picture has a place or a size that is infinite or no number. $WHY") }
+    if p.words.is_odd() { complain(mut why, "A text, a box or a bar (or an icon or image) in the picture has a place or a size that is infinite or no number. $WHY") }
+    if p.words.has_bad_icon() { complain(mut why, "An icon in the picture has a path that isn't allowed. Use only MLHVCSQTAZ (upper or lower), digits, space, comma, point and minus, at most 1,500 signs.") }
+    if p.words.has_bad_image() { complain(mut why, "An image in the picture has a file name that isn't allowed. Use a path below assets/ with only small letters, digits, _, - and /, ending in .webp, .jpg or .png.") }
     why
 }
 
@@ -167,4 +189,17 @@ priv fn mend_moves(mut m: Moves) -> str {
     m.point_y = or_none(m.point_y)
     m.wheel = or_none(m.wheel)
     why
+}
+
+test "Picture.mend reports bad icon paths and bad image file names" {
+    let p1 = Picture.new()
+    p1.words.icon(.TopLeft, 2.0, 2.0, 4.0, rgb(0xFFFFFF), "M0 0 X10 10")
+    let c1 = p1.camera
+    let why1 = p1.mend(c1)
+    assert why1.contains("icon") && p1.words.lines().is_empty()
+    let p2 = Picture.new()
+    p2.words.image(.TopLeft, 2.0, 2.0, 8.0, 6.0, "../evil.png", 1.0)
+    let c2 = p2.camera
+    let why2 = p2.mend(c2)
+    assert why2.contains("image") && p2.words.lines().is_empty()
 }

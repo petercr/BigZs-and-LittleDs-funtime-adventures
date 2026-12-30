@@ -7,7 +7,7 @@ Start every game by implementing `impl kit.Game for Play` in `game/game.blood`, 
 | Rule | Exact convention |
 |---|---|
 | **Up, ahead, right** | **Right-handed: `+Y` is up (`kit.UP`), `-Z` is ahead (`kit.AHEAD`), `+X` is right (`kit.RIGHT`).** Yaw `0` looks ahead (`-Z`), positive `yaw` turns **left**, positive `tilt`/`pitch` looks **up**. |
-| **Units and angles** | **Metres, seconds, radians.** `kit.block(middle, size)` takes whole sizes; only a radius is a half. Exception: `kit.camera(from, to, lens)` and `kit.Follow.lens` take **`lens` in degrees** (`kit.Camera.lens` and `orc_camera`/`orc_free_camera` use **radians**). |
+| **Units and angles** | **Metres, seconds, radians.** `kit.block(middle, size)` takes whole sizes; only a radius is a half. Exception: `kit.camera(from, to, lens)`, `kit.Follow.lens`, `kit.FirstPerson.lens` and `kit.ShotKey.lens` take **`lens` in degrees** (`kit.Camera.lens` and `orc_camera`/`orc_free_camera` use **radians**). |
 | **Triangle winding** | **Front faces are counter-clockwise (CCW).** Back faces are hidden (`cull: 1`, `clockwise: false`). |
 | **Places relative to camera** | **Positions are shifted relative to the camera before GPU upload** (`world_pos - camera.at`). `kit.Camera.matrix(aspect)` maps camera-relative metres to clip space (column-major `[f32; 16]`). |
 | **Depth reversed** | **Infinite reverse-Z:** depth is **`1.0`** at `near` (`0.1` m) and **`0.0`** infinitely far (`Depth32`, clear `0.0`, compare `Greater`). |
@@ -26,4 +26,4 @@ Start every game by implementing `impl kit.Game for Play` in `game/game.blood`, 
 ## Next to read
 
 - To play a game with the built-in browser runner: `orc open` in its folder (`orc help open`)
-- Language traps (verified against Blood 0.0.23): [blood.md](blood.md)
+- Language traps (verified against Blood 0.0.26): [blood.md](blood.md)

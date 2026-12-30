@@ -4,7 +4,7 @@ namespace figure
 /// Which way it seems to face, along an axis: its feet reach further that way than its shins. None when that can't be told, for most four-legged
 /// ones for example. A long cape on the floor behind can fool it.
 pub fn Body.seems_to_face(b: Body) -> Option<model.Vec3> { b.faces(b.corners_at_rest()) }
-priv fn box_of(corners: [model.Vec3]) -> model.Box3 { let out = model.Box3 {} ; for p in corners { out.add(p) } ; out }
+fn box_of(corners: [model.Vec3]) -> model.Box3 { let out = model.Box3 {} ; for p in corners { out.add(p) } ; out }
 priv fn Body.faces(b: Body, corners: [model.Vec3]) -> Option<model.Vec3> {
     let all = box_of(corners)
     let tall = all.hi.y - all.lo.y
@@ -133,7 +133,7 @@ priv fn Body.treads(b: Body, c: u64, soles: [Vec<(u64, f32, model.Vec3)>]) -> Ve
 }
 priv fn lowest(tracks: [Vec<model.Vec3>]) -> f32 { let low = std.f32.MAX ; for now in tracks { for p in now { low = std.f32.min(low, p.y) } } ; low }
 /// For each sole the foot it belongs to, or NOWHERE.
-priv fn Body.feet_of(b: Body, soles: [Vec<(u64, f32, model.Vec3)>], tall: f32) -> Vec<u64> {
+fn Body.feet_of(b: Body, soles: [Vec<(u64, f32, model.Vec3)>], tall: f32) -> Vec<u64> {
     let places: Vec<model.Affine> = []
     b.model.places(b.model.rest_pose(), mut places)
     // the joint that holds each sole most
@@ -269,7 +269,7 @@ priv fn Body.between_by(b: Body, c: u64, soles: [Vec<(u64, f32, model.Vec3)>], t
 }
 /// So far from its place at rest a sole may be, in heights: a foot is about 0.15 long.
 priv const FLAT: f32 = 0.08
-priv fn spots(soles: [Vec<(u64, f32, model.Vec3)>], places: [model.Affine]) -> Vec<model.Vec3> {
+fn spots(soles: [Vec<(u64, f32, model.Vec3)>], places: [model.Affine]) -> Vec<model.Vec3> {
     let out: Vec<model.Vec3> = []
     for s in soles { let p = model.Vec3 {} ; for (j, share, at) in s { p = p.plus(places[j].point(at).times(share)) } ; out.push(p) }
     out
@@ -303,7 +303,7 @@ priv fn goes_by(tracks: [Vec<model.Vec3>], tall: f32) -> f32 {
     if mid > 0.05 && mid.is_finite() { mid } else { 0.0 }
 }
 /// Up to some hundred of the lowest corners at rest, each with its joints: their shares, and where it is in their axes.
-priv fn Body.soles(b: Body, all: [model.Vec3], box: model.Box3) -> Vec<Vec<(u64, f32, model.Vec3)>> {
+fn Body.soles(b: Body, all: [model.Vec3], box: model.Box3) -> Vec<Vec<(u64, f32, model.Vec3)>> {
     let low: Vec<(u64, u64, u64)> = []
     let under = box.lo.y + (box.hi.y - box.lo.y) * 0.035
     let first = 0u64
@@ -336,8 +336,26 @@ priv fn Body.soles(b: Body, all: [model.Vec3], box: model.Box3) -> Vec<Vec<(u64,
     out
 }
 
+/// Those soles that hang on one of these joints of the first skin.
+priv fn Body.only_on(b: Body, move soles: Vec<Vec<(u64, f32, model.Vec3)>>, feet: [u32]) -> Vec<Vec<(u64, f32, model.Vec3)>> {
+    let named: Vec<u64> = []
+    if b.model.skins.len() > 0 { for k in feet { if k.to_u64() < b.model.skins[0].joints.len() { named.push(b.model.skins[0].joints[k.to_u64()]) } } }
+    let out: Vec<Vec<(u64, f32, model.Vec3)>> = []
+    for s in soles {
+        let (best, most) = (0u64, -1.0f32)
+        for (j, share, _) in s { if share > most { most = share ; best = j } }
+        let (at, is_one): (Option<u64>, bool) = (.Some(best), false)
+        while at is .Some(n) { if named.contains(n) { is_one = true ; break } ; at = b.model.nodes[n].parent }
+        if is_one { out.push(s.clone()) }
+    }
+    out
+}
+
 /// Its size at rest in the file's units, its clips with their seconds, what they move, how fast their feet go and when they come down, its joints and its shapes, as JSON.
-pub fn Body.card(b: Body) -> str {
+pub fn Body.card(b: Body) -> str { b.card_by(false, []) }
+/// The same by the feet that a file names itself, if they are `known`: numbers of the joints of its first skin. Without any it has no feet, as a snake or a door, and
+/// then nothing is said of them.
+pub fn Body.card_by(b: Body, known: bool, feet: [u32]) -> str {
     let corners = b.corners_at_rest()
     let all = box_of(corners)
     let (low, tall): (f32, f32) = if all.is_empty() { (0.0, 0.0) } else { (all.lo.y, all.hi.y - all.lo.y) }
@@ -345,9 +363,10 @@ pub fn Body.card(b: Body) -> str {
     w.begin_object()
     w.key("tall") ; w.str(short(tall))
     w.key("lowest") ; w.str(short(low))
-    w.key("faces") ; w.str(if b.faces(corners) is .Some(f) { if f.z > 0.5 { "+z" } else if f.z < -0.5 { "-z" } else if f.x > 0.5 { "+x" } else { "-x" } } else { "" })
+    w.key("faces") ; w.str(if known && feet.is_empty() { "" } else if b.faces(corners) is .Some(f) { if f.z > 0.5 { "+z" } else if f.z < -0.5 { "-z" } else if f.x > 0.5 { "+x" } else { "-x" } } else { "" })
     w.key("resting") ; w.str(b.resting())
     let soles: Vec<Vec<(u64, f32, model.Vec3)>> = if all.is_empty() { [] } else { b.soles(corners, all) }
+    if known { soles = b.only_on(move soles, feet) }
     w.key("clips")
     w.begin_array()
     for i in 0..b.model.clips.len() {

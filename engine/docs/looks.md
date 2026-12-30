@@ -28,7 +28,7 @@ Write a list of what fills the picture most and longest: what the player steers,
 | A thing beside the way | 1,000 to 3,000 | 512, or 1024 if one stands close to it |
 | What stands there a hundred times | 300 | 512 |
 
-Nearly all the weight of a model is its pictures: with 1024 about 0.4 to 0.9 MB from `orc make`, and about 1.3 MB from other tools. Stay below 20 MB for the whole game, for people wait while it loads. That court has 33 models with 106,000 triangles, no picture above 1024, and 21 MB; with larger pictures it was 60. What repeats inside a thing is a small model drawn many times: a balustrade as one mesh weighed 2.7 MB, its frame and one baluster drawn 51 times 1.8 MB. That saves loading, not triangles in the picture.
+Nearly all the weight of a model is its pictures: with 1024 about 0.4 to 0.9 MB from `orc make`, and about 1.3 MB from other tools. Stay below 20 MB for the whole game, for people wait while it loads. On the graphics card every picture is unpacked with all its smaller sizes: a 1024 x 1024 picture takes about 5.6 MB and a 2048 x 2048 picture takes about 22.4 MB regardless of how small the file is on disk, and a material usually has three of them (colour, relief and roughness/metal). That court has 33 models with 106,000 triangles, no picture above 1024, and 21 MB; with larger pictures it was 60. What repeats inside a thing is a small model drawn many times: a balustrade as one mesh weighed 2.7 MB, its frame and one baluster drawn 51 times 1.8 MB. That saves loading, not triangles in the picture.
 
 ## 2. Sculpt and bake
 Shapes from code (`kit.Mesh`) can't carry pictures. What one looks at most becomes a file with baked ones, and `orc doctor` decides how:
@@ -50,6 +50,8 @@ Take one of the two and stay with it, or the models look as if they came from di
 5. What moves by itself, such as a wheel, a door or a lever, is a file of its own with its turning point in the origin. Before you make a thing of several parts, write a table: each part's origin, how far it reaches in x, y and z, and what it joins. Otherwise parts float or face the wrong way. `orc model` tells the measures.
 
 ### A good surface
+
+A model can bring its own relief in a normal map. Once a map wider than one pixel has loaded, solid models and figures can skip working out the grain. A colour picture alone keeps it.
 **It has all of these,** each as one line in `look`, or with `orc make` in `paint` and, what is relief, in `dist`:
 - Large patches of a lighter and a darker tone, half a metre wide, so that no two sides are alike.
 - Dark in hollows, joints and cracks; paler or bare where edges are rubbed.
@@ -65,7 +67,7 @@ Write each material once, as a function of `p` and `n`, in one file beside your 
 - An own shape can have a colour in each corner, `m.painted(..)`: darker below and in corners, paler on top.
 
 ### An opponent of stone or metal, in parts that move
-**Golems, statues that wake, robots and other machines can be made with either tool:** stiff parts that hang on each other, without a skeleton. **People, animals and whatever else has skin, fur or a face can't,** they come out as dolls. For those take a file with a skeleton that you may use ("Figures" in `engine/kit/README.md`), or keep them covered with helmet, hood and armour, and tell your person that this is the part to improve.
+**Golems, statues that wake, robots and other machines can be made with either tool:** with `orc make` (`fn figure` in [models.md](models.md)) as one animated figure with a skeleton (armoured guards, machines, and animals without fur such as a viper), or with either tool as stiff parts that hang on each other without a skeleton. **Bare faces, exposed skin and fur can't** — people and furry animals come out as dolls. For those take a file with a skeleton that you may use ("Figures" in `engine/kit/README.md`, animated with `orc move NAME --onto FILE.glb` if needed), or keep them covered with helmet, hood and armour, and tell your person that this is the part to improve.
 
 1. **The table first.** Our stone giant is drawn 6 m tall and shown at 0.55 of that: 15 files, 28,600 triangles and 10.6 MB in all. A judge who didn't know how it was made gave 8 of 10 for its looks; its shoulders and steps, the weak points then, are mended below. x, y, z is where each part turns, in the whole figure; that place is the origin of its file.
 
@@ -124,7 +126,7 @@ fn legs(mut p: kit.Picture, at: kit.Vec3, yaw: f32, walked: f32) -> Joint {
 }
 ```
 
-6. **Heavy is slow, and then sudden:** 0.8 seconds for the arms to go up, a seventh of a second for the blow, 0.6 seconds on the ground, half a second to straighten up. The whole back bends into the blow, hips and chest; arms alone don't reach the ground. Dust under every foot that comes down, smoke, light and a small shake of the camera where the fists land.
+6. **Heavy is slow, and then sudden:** 0.8 seconds for the arms to go up, a seventh of a second for the blow, 0.6 seconds on the ground, half a second to straighten up. The whole back bends into the blow, hips and chest; arms alone don't reach the ground. Dust under every foot that comes down, smoke and light where the fists land, and `g.hit.lands(1.0)` in that step: all stands still for a moment and the camera shakes (`kit.Impact`, "Hits that are felt" in `engine/kit/README.md`). For the light behind a blade, give `p.sweep` the same joint as `p.held` and both ends of the edge. Look at a quick swing from the side.
 7. **Say where it lands.** While the arms go up, a sharp red ring on the floor, `p.ring(..)`, is as wide as the blow reaches, and a second one runs out to it. A soft glow alone was overlooked on a sunny floor. That ring is a sign for what is coming; once it has landed, it is gone, and dust and light take over (section 5). From the middle of the raise on it no longer turns after the player.
 8. The rules know only where it is, where it looks, and what it does since how many steps. Angles are only for the picture.
 
@@ -134,10 +136,24 @@ Look at it as a strip from the side, walking and striking: `orc see PLAY --strip
 - **A floor is one model with its real layout,** not loose slabs: those don't fit, and each file brings its own picture. Joints 2 to 5 cm wide and uneven, the earth in them 3 cm lower. Moss grows from the joints outwards, never as blots in the middle of a slab. Tufts of grass 4 to 24 cm high stand in the joints, more towards the edge and none in the middle. Some slabs are cracked.
 - Where a wall, a rock or a post meets the ground, put something small: grass, leaves, chips, a dark rim of earth. No seam stays bare.
 - What is there more than once gets another turn, another size (0.85 to 1.15) and a slightly different `color`. A few are broken. Choose the variant by the place, never by the time, or it changes before one's eyes.
-- **Plants are leaves, not green boxes.** Make a rough body, nearly black green (0x22361B), and let leaves grow on it, `kit.leaves_on(..)`, ivy along walls and arches, `kit.ivy_along(..)`, and grass in the joints, `kit.tuft(..)`: "Plants" in `engine/kit/README.md` says how. Make them larger, brighter and further out than you think: 5 cm out they still looked like a pattern, 0.17 to 0.25 m long and 0.17 m out they break the outline. Their green is 0x6F9440, and 0x35542A deep inside. For what is far away make a second mesh with few, large leaves, and leave out what is behind the camera.
+- **Plants are leaves, not green boxes.** Make a rough body, nearly black green (0x22361B), and let leaves grow on it, `kit.leaves_on(..)`, ivy along walls and arches, `kit.ivy_along(..)`, and grass in the joints, `kit.tuft(..)`: "Plants" in `engine/kit/README.md` says how. Make them larger, brighter and further out than you think: 5 cm out they still looked like a pattern, 0.17 to 0.25 m long and 0.17 m out they break the outline. Their green is 0x6F9440, and 0x35542A deep inside. For what is far away make a second mesh with few, large leaves. What is out of sight the engine leaves out by itself, but only whole things: grow a long hedge in pieces.
 - Behind the scene stands something tall and uneven that ends the view: trees, rocks, a wall with growth on it.
 
+### Keep the player in sight
+
+In `draw`, aim at the middle of the player as seen in this picture. Mark only things the camera can look through.
+
+```blood
+p.see = .Some(kit.See { at: feet.plus(kit.UP) })
+p.add(kit.Thing { shape: .Model(3), at: tree, opens: true })
+```
+
+The opening is round and 2.8 metres across at that distance. Set `wide` on `kit.See` for a taller figure. Only the part between the eye and that plane opens. Glass, actors, shadows and reflections stay whole. This changes neither collisions nor where the camera can go. Leave `see` at `.None` to close it.
+
 ## 4. Light and air
+
+A smooth surface reflects the actual sky or the chosen reflection map once. The cooler shade from the sky applies to the diffuse light.
+
 Take the column that is nearest, look, and change one number at a time.
 
 | | Garden, low sun | Coast, noon | Night on the ground | Space | Closed hall, lamps |
@@ -171,6 +187,9 @@ Take the column that is nearest, look, and change one number at a time.
 - The title shows the best the game has, from near: the opponent or the place, in the game's own light.
 
 ## 6. Look, and mend
+
+Check fine edges at play size. Fixed medium lights up to 864 lines, high up to 1440 or the screen's own height if greater. The automatic pace can choose other sizes. Only an enlarged picture gets sharper edges.
+
 1. **Each model alone, before it goes into the scene:** `orc model assets/NAME.glb`. Beside it look at the best one of the starter (`arena` has `head.glb`, `space` has `kestrel.glb`; also in the engine's repo, if you have deleted them). Can one name the material? Does it read as balls and pipes? Then **make it anew**; touching it up doesn't help. Mend what `orc model` calls a hole where a player can see it.
 2. **The scene in five pictures:** title, play, the worst moment of the fight or the ride, win, lose. In one run, large: `orc see win --at 2s --at 9s --at 16s --size 1440x810`. Add one from close by with `--from` and `--to`, for that is where weak surfaces show. Small pictures and strips hide them: smooth stone looks like a style when it is small. Look at what the player steers first of all from the game's own camera, so mostly from behind. **Keep the same cameras** each time, or you see progress that isn't there.
 3. **For each picture write down the three things that look most like a beginner's work,** by the list at the top. Mend the worst first. A new look at light, camera and haze is quick and tempting; if the list says surfaces or shapes, that is the work.

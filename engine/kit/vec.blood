@@ -82,6 +82,16 @@ pub fn turn_towards(from: f32, to: f32, most: f32) -> f32 { from + std.f32.clamp
 /// Degrees to radians, for numbers that a person writes.
 pub fn degrees(d: f32) -> f32 { d * 0.017453292 }
 
+/// Goes smoothly from 0 at `from` to 1 at `to`, with a soft start and end (also works when `from > to`).
+/// Non-finite inputs give 0; when `from == to`, returns 0 before `from` and 1 at or past `from`.
+pub fn soft(from: f32, to: f32, x: f32) -> f32 {
+    if !(from.is_finite() && to.is_finite() && x.is_finite()) { return 0.0 }
+    let (a, b, v) = (from.to_f64(), to.to_f64(), x.to_f64())
+    if a == b { return if v < a { 0.0 } else { 1.0 } }
+    let t = ((v - a) / (b - a)).clamp(0.0, 1.0)
+    (t * t * (3.0 - 2.0 * t)).to_f32()
+}
+
 /// How something is turned in space, for whatever doesn't stand upright: a ship, a rolling ball.
 @derive(Copy, Eq, Show)
 pub struct Turn { pub x: f32 = 0.0, pub y: f32 = 0.0, pub z: f32 = 0.0, pub w: f32 = 1.0 }

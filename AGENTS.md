@@ -1,6 +1,6 @@
 # BigZs-and-LittleDs-funtime-adventures: for agents
 
-This is an **ORC BLOOD** game written in pure **Blood 0.0.23** (`caps: []`, single-player 3D). Game code emits a portable drawing command stream and WGSL shaders and is not tied to the browser; today `orc` ships with a built-in WebGPU browser runner (`orc open`, `orc publish`) and headless software rendering (`orc see`), while a native desktop or other host is meant to read the same `engine/cli/CONTRACT.md` stream without changing game code (no native runner ships in `orc` yet).
+This is an **ORC BLOOD** game written in pure **Blood 0.0.26** (`caps: []`, single-player 3D). Game code emits a portable drawing command stream and WGSL shaders and is not tied to the browser; today `orc` ships with a built-in WebGPU browser runner (`orc open`, `orc publish`) and headless software rendering (`orc see`), while a native desktop or other host is meant to read the same `engine/cli/CONTRACT.md` stream without changing game code (no native runner ships in `orc` yet).
 
 Start in `game/game.blood` with `impl kit.Game for Play`, read `engine/kit/README.md`, and leave `game/web.blood` untouched.
 
@@ -11,7 +11,7 @@ Read one file at a time. Many agents' tools show only the beginning of a long ou
 Run everything through `orc` — never invoke `blood` directly in parallel (two Blood runs in one folder cancel each other, `blood` is not on `PATH`, and `orc` sets the wasm32 workarounds).
 
 ```sh
-orc doctor [--install]                   # check or install Blood 0.0.23, clang, wasm-ld, browser
+orc doctor [--install]                   # check or install Blood 0.0.26, clang, wasm-ld, browser
 orc check [--quick | --tests] [--json]   # full check, --quick (types and rules, in seconds) or --tests (those and the unit tests, for tuning)
 orc see [play] [--strip 12] [--at 7.6s]  # shot, strip, or --film, from that time on -> .orc/see/; --no-words, --json
 orc see --from 0,20,30 --to 0,0,0        # free camera shot (never changes game numbers)
@@ -20,6 +20,7 @@ orc see win --film --for 5s --level low  # a film; says how long it takes, and w
 orc play win [--watch ship.x,sound.pass] # run plays/win.play, check expects, watch numbers and how often a sound began
 orc play --auto [--write FILE] [--json]  # drive the game via auto(); optionally record a play
 orc make NAME [--draft]                  # models/NAME.blood, a shape as formulas -> assets/NAME.glb, and orc model on it; never on a stranger's game; engine/docs/models.md
+orc move NAME --onto FILE.glb            # models/NAME.blood onto an existing rigged FILE.glb -> assets/NAME.glb, never overwrites FILE.glb; never on a stranger's game
 orc model FILE.glb [--json]              # is this model or figure fit: its measures, clips, joints; a sheet from eight sides and one of its clips -> .orc/see/
 orc speed win --at 5s --at 40s           # real graphics card speed and processor share (ask the person first; never on a stranger's game)
 orc sound [hit] [--json]                 # measure the game's sounds; with a name also .png and .wav in .orc/sound/
@@ -62,7 +63,7 @@ The folder began as a whole game: code, models, plays that passed. If yours is a
 Plain shapes are for finding out whether the game plays well. Before anybody else sees it, read `engine/docs/looks.md` and work by it:
 
 1. The three to five things one looks at most become models with baked surfaces. If `orc doctor` finds clang, `orc make` makes all of them: read `engine/docs/models.md`. If not, `engine/art/sculpt.mjs` does, with Node only: `node engine/art/milestone.mjs`, then `orc model assets/milestone.glb` shows one.
-   An opponent of stone or metal, such as a golem, a statue or a robot, you can make yourself, in parts that move: the guide says how. People and animals you can't: take a file with a skeleton, or keep them covered, and say so.
+   An opponent of stone or metal, an armoured guard, a machine, or an animal without fur (such as a viper) can be made as a single animated figure with `orc make` (`fn figure` in `engine/docs/models.md`), or as stiff moving parts without clang. Bare faces, skin, and fur come out as dolls: take an external `.glb` with a skeleton (and animate it with `orc move NAME --onto FILE.glb` if needed), or keep them covered, and say so.
 2. Then the ground and where things meet it, light and air, signs and words.
 3. Look at large pictures (`orc see win --at 2s --at 9s --size 1440x810`), name the three things that look most like a beginner's work, mend them, and look again until there are none.
 
@@ -72,7 +73,7 @@ Plain shapes are for finding out whether the game plays well. Before anybody els
 - `game/` — your game code (`package.blood`, `game.blood`, and `web.blood` — leave `web.blood` as generated). All `.blood` files in it begin with `namespace game` and see each other without any import.
 - `engine/` — vendored engine packages (`engine/kit/README.md`) and `engine/docs/` copied by `orc new`, and `engine/art/`, which makes models. **Do not edit `engine/`.**
 - `models/` — with clang: one `NAME.blood` for each model of `orc make`, a figure's movements in it. No part of the game. `orc make` runs them as a program: not in a game that you don't trust.
-- `art/` — without clang: one `NAME.mjs` for each model, which writes `assets/NAME.glb` with `engine/art/sculpt.mjs`.
+- `art/` — without clang: one `NAME.mjs` for each model, which writes `assets/NAME.glb` with `engine/art/sculpt.mjs`; also a safe place to keep downloaded source files for `orc move` separate from generated game assets (for example `art/source/Fox.glb` -> `assets/fox.glb`).
 - `assets/` — files loaded by the game.
 - `plays/` — deterministic `.play` scripts, and `kept.json`, orc's list of those that passed.
 - `CREDITS.md` — who made the game, and whose each file in `assets/` is; `orc publish` asks for it.

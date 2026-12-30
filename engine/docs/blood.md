@@ -1,6 +1,6 @@
 # Blood is not Rust or TypeScript
 
-ORC BLOOD pins **Blood 0.0.23**. Statements go one per line (`;` is optional, or separates statements on one line), comments are `//` and `///` only (no `/* */`), and there are no imports. Every `blood ok` block below passes `blood check` and every `blood fail <reason>` block fails with that diagnostic.
+ORC BLOOD pins **Blood 0.0.26**. Statements go one per line (`;` is optional, or separates statements on one line), comments are `//` and `///` only (no `/* */`), and there are no imports. Every `blood ok` block below passes `blood check` and every `blood fail <reason>` block fails with that diagnostic.
 
 ## Ask the compiler first
 
@@ -390,7 +390,7 @@ pub fn drain_ticks(steps: u64, fuel: u64) -> u64 {
 
 ### 17. Split long fluent chains (expression nesting depth)
 
-Chaining 150-200+ builder calls in one expression (such as `.model(...)` and `.sound_file(...)` on `kit.about(...)`) hits Blood 0.0.23's expression nesting ceiling (`nesting exceeds maximum resolve depth`). Split the chain every ~50-80 calls by binding and reassigning a `let` variable (or pass a slice to `.add_models([...])`). Positional `.Model(n)` and `.Own(n)` indices stay the same.
+Chaining more than some 500 builder calls in one expression (such as `.model(...)` and `.sound_file(...)` on `kit.about(...)`) hits Blood 0.0.26's expression nesting ceiling (`nesting exceeds maximum resolve depth`). Split the chain every ~200 calls by binding and reassigning a `let` variable (or pass a slice to `.add_models([...])`). Positional `.Model(n)` and `.Own(n)` indices stay the same.
 
 Write:
 ```blood ok
@@ -400,5 +400,24 @@ pub fn build_bag() -> Bag {
     let b = Bag { items: [] }.add("a.glb").add("b.glb")
     b = b.add("c.glb").add("d.glb")
     b
+}
+```
+
+### 18. A bare name in a pattern's braces is always a new name
+
+`{ FULL }` in a pattern takes whatever is there and calls it `FULL`, also when there is a `const FULL`. With `is` nothing tells you: the test is then always true. To compare with the `const`, write `{ FULL: FULL }`. `.Some(FULL)` and `{ left: FULL }` compare, too.
+
+Write:
+```blood ok
+const FULL: u32 = 5
+pub enum Ammo { Left { FULL: u32 }, Out }
+pub fn is_full(a: Ammo) -> bool { a is .Left { FULL: FULL } }
+```
+Not:
+```blood fail unreachable_match_arm
+const FULL: u32 = 5
+pub enum Ammo { Left { FULL: u32 }, Out }
+pub fn is_full(a: Ammo) -> bool {
+    match a { .Left { FULL } => true, .Left { .. } => false, .Out => false }
 }
 ```

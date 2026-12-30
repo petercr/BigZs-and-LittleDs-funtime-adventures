@@ -14,6 +14,8 @@ pub struct Mesh {
     pub indices: Vec<u32>
     /// A colour for each corner as light, 0 to 1, times the thing's own. Empty: all white.
     pub paints: Vec<Vec3> = []
+    /// How the wind takes each corner of a thing with `sway`: bend, loose, cluster, flutter (wind.blood). Empty: not at all.
+    pub winds: Vec<[f32; 4]> = []
 }
 
 pub fn Mesh.new() -> Mesh { Mesh { corners: [], indices: [] } }
@@ -31,6 +33,12 @@ pub fn Mesh.painted(mut m: Mesh, at: Vec3, normal: Vec3, light: Vec3) -> u32 {
     m.corners.push([at.x, at.y, at.z, normal.x, normal.y, normal.z])
     m.paints.push(light)
     (m.corners.len() - 1).to_u32()
+}
+/// How the wind takes the corner with this number. `bend`, 0 to 1: how far it goes along when all of the plant leans, 0 at the ground.
+/// `loose`, 0 to 1: how much it swings with its `cluster`, a number below 64 for each twig or blade. `flutter`, 0 to 1: tips of leaves.
+pub fn Mesh.blown(mut m: Mesh, corner: u32, bend: f32, loose: f32, cluster: u32, flutter: f32) {
+    while m.winds.len() < m.corners.len() { m.winds.push([0.0, 0.0, 0.0, 0.0]) }
+    if corner.to_u64() < m.winds.len() { m.winds[corner.to_u64()] = [bend, loose, cluster.to_f32(), flutter] }
 }
 /// Three corners by their numbers.
 pub fn Mesh.join(mut m: Mesh, a: u32, b: u32, c: u32) { m.indices.push(a) ; m.indices.push(b) ; m.indices.push(c) }

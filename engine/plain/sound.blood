@@ -14,6 +14,8 @@ fn sounds_json(about: kit.About) -> str {
         if made is .File(file, _) { w.key("file") ; w.str(file) }
         if made is .Part(file, from, long) { w.key("file") ; w.str(file) ; w.key("from") ; w.f64(from.to_f64()) ; w.key("long") ; w.f64(long.to_f64()) }
         if about.preloaded(name) { w.key("preload") ; w.bool(true) }
+        let ch = about.sound_channel(name)
+        if ch != .Sfx { w.key("channel") ; w.str(ch.name()) }
         w.end_object()
     }
     // what `about` asks of a sound and can't be: the page passes it over, the tools tell it
