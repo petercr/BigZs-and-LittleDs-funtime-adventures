@@ -7,8 +7,11 @@ const here = import.meta.dirname, to = path.join(here, 'shader.blood');
 const stop = (why) => { console.error(why); process.exit(1); };
 const files = fs.readdirSync(here).filter((f) => f.endsWith('.wgsl')).sort();
 let text = '/// Made by make-shader.mjs from the .wgsl files. Change those, not this one.\nnamespace plain\n';
+// Every game carries these texts. The longest is read by people in its own file, so it goes without comments and indents.
+const LEAN = ['harm.wgsl'];
+const lean = (wgsl) => wgsl.split('\n').map((l) => l.replace(/\/\/.*$/, '').trim()).filter(Boolean).join('\n') + '\n';
 for (const f of files) {
-  const wgsl = fs.readFileSync(path.join(here, f), 'utf8');
+  const whole = fs.readFileSync(path.join(here, f), 'utf8'), wgsl = LEAN.includes(f) ? lean(whole) : whole;
   if (wgsl.includes('"#')) stop(`${f} has "# in it, which ends a text in Blood. Write it another way.`);
   text += `\npub const ${f.replace('.wgsl', '').toUpperCase()}_WGSL: str = r#"${wgsl}"#\n`;
 }

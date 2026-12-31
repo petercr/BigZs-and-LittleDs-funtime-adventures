@@ -164,5 +164,6 @@ fn heavens(way: vec3f, with_stars: bool) -> vec3f {
     light = with_streaks(light, way, smoothstep(0.0, 0.22, frame.tone.z) * (1.0 - night));
   }
   if (frame.tone.z > 0.0) { light = with_clouds(light, way, frame.tone.z); }
+  // painted sky here
   return light;
 }

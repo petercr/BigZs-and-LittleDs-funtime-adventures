@@ -1,0 +1,98 @@
+/// Slow motion: the world takes fewer steps, each still 1/60 s, so a jump is as high.
+///
+///     slow: kit.slowmo(0.25, 12)                 // in `start`: quarter speed, 12 steps to arrive
+///
+///     if g.slow.step(i, want) is .Some(sim) {    // in `step`: `.None` while this host tick is skipped
+///         g.hero.step(wish, sim.pressed(JUMP), sim.holds(JUMP), g.level)
+///     }
+///     let b = g.slow.between(p.between)          // in `draw`
+///     p.time = g.slow.time(p.between)
+///
+/// Aim stays with the game: call the camera every host step, and only the world inside `.Some`.
+/// What is pressed on a skipped tick is pressed on the next one that runs, as with `kit.Impact`.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct SlowMo {
+    /// Target speed when active, 0.05 to 1.0 (0.25 is quarter speed).
+    pub rate: f32 = 0.25
+    /// Steps to ramp between 1.0 and `rate` (0 = at once).
+    pub ramp_steps: u32 = 12
+    /// Current scale, 0.05 to 1.0.
+    pub scale: f32 = 1.0
+    priv prev_accum: f32 = 0.0
+    priv accum: f32 = 0.0
+    priv sim_clock: u64 = 0
+    /// What was held in the last step the game saw. None before its first.
+    priv gave: Option<u32> = .None
+    priv pressed: u32 = 0
+    priv look_x: f32 = 0.0
+    priv look_y: f32 = 0.0
+    priv wheel: f32 = 0.0
+}
+
+priv fn SlowMo.rate_of(m: SlowMo) -> f32 {
+    if m.rate.is_finite() { m.rate.clamp(0.05, 1.0) } else { 0.25 }
+}
+
+/// Quarter speed in twelve steps if the numbers are no use.
+pub fn slowmo(rate: f32, ramp_steps: u32) -> SlowMo {
+    SlowMo { rate: if rate.is_finite() { rate.clamp(0.05, 1.0) } else { 0.25 }, ramp_steps }
+}
+
+/// One host step (1/60 s). `.Some` when the world should take one `kit.STEP`; `.None` when this tick is skipped.
+pub fn SlowMo.step(mut m: SlowMo, i: Input, active: bool) -> Option<Input> {
+    let rate = m.rate_of()
+    let target = if active { rate } else { 1.0 }
+    if !m.scale.is_finite() { m.scale = 1.0 }
+    m.scale = m.scale.clamp(0.05, 1.0)
+    if m.ramp_steps == 0 {
+        m.scale = target
+    } else {
+        let delta = (1.0 - rate) / m.ramp_steps.to_f32()
+        if m.scale < target {
+            m.scale = (m.scale + delta).min(target)
+        } else if m.scale > target {
+            m.scale = (m.scale - delta).max(target)
+        }
+    }
+    m.prev_accum = m.accum
+    m.accum += m.scale
+    if m.accum < 1.0 {
+        if m.gave.is_none() { m.gave = .Some(i.before) }
+        m.pressed |= i.now.held & (i.before ^ std.u32.MAX)
+        m.look_x += i.now.look_x
+        m.look_y += i.now.look_y
+        m.wheel += i.now.wheel
+        return .None
+    }
+    m.accum -= 1.0
+    m.sim_clock += 1
+    let held = i.now.held | m.pressed
+    let before = (m.gave ?? i.before) & (m.pressed ^ std.u32.MAX)
+    let now = Moves { held, look_x: i.now.look_x + m.look_x, look_y: i.now.look_y + m.look_y, wheel: i.now.wheel + m.wheel, ..i.now }
+    m.gave = .Some(held)
+    m.pressed = 0
+    m.look_x = 0.0
+    m.look_y = 0.0
+    m.wheel = 0.0
+    .Some(Input { now, before })
+}
+
+/// Sub-step in 0 to 1 for `draw` (`Follow.seen`, `Actor.seen`). Across skipped ticks it climbs toward the next pose.
+pub fn SlowMo.between(m: SlowMo, host_between: f32) -> f32 {
+    let hb = if host_between.is_finite() { host_between.clamp(0.0, 1.0) } else { 1.0 }
+    let prev_phase = if m.accum < m.prev_accum { 0.0 } else { m.prev_accum }
+    (prev_phase + (m.accum - prev_phase) * hb).clamp(0.0, 1.0)
+}
+
+/// World seconds for `Picture.time` (sparks, smoke, waves), counting only the steps that ran.
+pub fn SlowMo.time(m: SlowMo, host_between: f32) -> f32 {
+    (m.sim_clock.to_f32() + m.between(host_between)) * STEP
+}
+
+/// Pitch for `kit.How`, 0.5 at a standstill to 1.0 at full speed.
+pub fn SlowMo.pitch(m: SlowMo) -> f32 {
+    let scale = if m.scale.is_finite() { m.scale.clamp(0.0, 1.0) } else { 1.0 }
+    0.5 + 0.5 * scale
+}

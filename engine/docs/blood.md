@@ -132,6 +132,20 @@ Not (a list of plain numbers that is indexed at once; write the type on its firs
 ```blood fail has no type
 pub fn pick(i: u64) -> u32 { [1, 2, 3][i] }
 ```
+Not (pairs of numbers out of an `if`, with types in the first branch only):
+```blood fail has no type
+pub fn place(left: bool) -> f32 {
+    let (x, y) = if left { (0.0f32, 2.0f32) } else { (1.0, 3.0) }
+    x + y
+}
+```
+Write (a type on every number, in both branches):
+```blood ok
+pub fn place(left: bool) -> f32 {
+    let (x, y) = if left { (0.0f32, 2.0f32) } else { (1.0f32, 3.0f32) }
+    x + y
+}
+```
 
 ### 6. Enum values need `.Variant` or `Enum.Variant` — never bare `Some` / `None`
 

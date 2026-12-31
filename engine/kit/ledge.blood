@@ -1,0 +1,189 @@
+/// Catch a rim, move along it or get over it. While active, step this instead of the walker.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub enum LedgeMode { Free, Hanging, Climbing, Vaulting }
+
+@derive(Copy, Eq, Show)
+pub struct Ledge {
+    pub mode: LedgeMode = .Free
+    pub vault_min: f32 = 0.45
+    pub vault_max: f32 = 1.25
+    pub vault_thick: f32 = 0.65
+    pub grab_min: f32 = 1.1
+    pub grab_max: f32 = 2.1
+    pub shimmy_speed: f32 = 1.8
+    pub climb_steps: u32 = 18
+    pub vault_steps: u32 = 16
+    pub wall_normal: Vec3 = vec3(0.0, 0.0, 1.0)
+    pub grip_at: Vec3 = Vec3 {}
+    priv from_at: Vec3 = Vec3 {}
+    priv over_at: Vec3 = Vec3 {}
+    priv to_at: Vec3 = Vec3 {}
+    priv timer: u32 = 0
+    priv duration: u32 = 0
+    priv cooldown: u32 = 0
+}
+
+pub fn ledge() -> Ledge { Ledge {} }
+pub fn Ledge.active(l: Ledge) -> bool { l.mode != .Free }
+
+priv fn ledge_room(at: Vec3, radius: f32, solids: [Solid]) -> bool {
+    let base = at.plus(UP.times(radius))
+    for solid in solids {
+        if solid.push_out(base, radius) is .Some(p) && p.deep > 0.0005 { return false }
+    }
+    ray(base, UP).first_ball(radius, solids, (1.4 - radius).max(0.0)).is_none()
+}
+
+// The thick ray finds the face. A thin ray just behind it finds the actual height of the rim.
+priv fn find_rim(hero: Walker, dir: Vec3, low: f32, high: f32, solids: [Solid]) -> Option<(Vec3, Vec3)> {
+    if !(low > 0.0 && high >= low && high.is_finite()) { return .None }
+    let chest = hero.at.plus(UP.times(low))
+    let .Some(wall) = ray(chest, dir).first_ball(hero.radius, solids, hero.radius + 0.35) else { return .None }
+    if wall.normal.y.abs() > 0.3 { return .None }
+    let normal = wall.normal.level().unit()
+    let above = vec3(wall.at.x, hero.at.y + high + 0.2, wall.at.z)
+    let .Some(top) = ray(above.minus(normal.times(0.15)), DOWN).first(solids, high - low + 0.21) else { return .None }
+    let rise = top.at.y - hero.at.y
+    if top.normal.y <= GROUND_NORMAL || rise < low || rise > high { return .None }
+    .Some((vec3(wall.at.x, top.at.y, wall.at.z), normal))
+}
+
+priv fn ledge_stop(mut hero: Walker) {
+    hero.steer.velocity = Vec3 {}
+    hero.steer.since_press = LONG_AGO
+    hero.steer.since_ground = LONG_AGO
+    hero.steer.jumped = false
+    hero.steer.rising = false
+    hero.stands_on = .None
+}
+
+priv fn Ledge.cross(mut l: Ledge, hero: Walker, grip: Vec3, normal: Vec3, vault: bool, solids: [Solid]) -> bool {
+    let r = hero.radius
+    // A thin fence has no floor at rim height beyond its far edge.
+    let depth = l.vault_thick
+    if !depth.is_finite() || depth < 0.0 { return false }
+    let back = grip.minus(normal.times(depth + 0.01)).plus(UP.times(0.1))
+    let thin = vault && ray(back, DOWN).first(solids, 0.2).is_none()
+    let beyond = if thin { depth + r * 2.0 } else { r + 0.04 }
+    let over = grip.minus(normal.times(beyond)).plus(UP.times(0.1))
+    let drop = if thin { l.vault_max + 0.4 } else { 0.2 }
+    let .Some(land) = ray(over, DOWN).first(solids, drop) else { return false }
+    if land.normal.y <= GROUND_NORMAL || !ledge_room(land.at, r, solids) { return false }
+    let high = hero.at.plus(UP.times(over.y - hero.at.y))
+    // Rise outside the face, then cross. Both the feet and head must fit along the way.
+    let thin_r = (r - 0.0005).max(0.0)
+    if ray(hero.at.plus(UP.times(r)), UP).first_ball(thin_r, solids, (over.y - hero.at.y).max(0.0)).is_some() { return false }
+    // Balls no farther apart than their radius leave no gap for a thin beam.
+    let balls = ((1.4 - r).max(0.0) / r).ceil().clamp(1.0, 16.0)
+    for i in 0..=balls.to_u32() {
+        let h = r + (1.4 - r).max(0.0) * i.to_f32() / balls
+        let start = high.plus(UP.times(h))
+        let end = over.plus(UP.times(h))
+        if ray_to(start, end).first_ball(r, solids, start.far_from(end)).is_some() { return false }
+    }
+    if !ledge_room(high, r, solids) || !ledge_room(over, r, solids) { return false }
+    l.from_at = hero.at
+    l.over_at = over
+    l.to_at = land.at
+    l.timer = 0
+    // Changing the duration of the next climb must not jump through this one.
+    l.duration = std.num.max(if thin { l.vault_steps } else { l.climb_steps }, 1u32)
+    l.mode = if thin { .Vaulting } else { .Climbing }
+    true
+}
+
+/// Try a vault before spending a ground jump. In the air try again at the apex or on the way down.
+pub fn Ledge.try_grab(mut l: Ledge, mut hero: Walker, wish: Vec3, jump_pressed: bool, solids: [Solid]) -> bool {
+    if l.active() { return false }
+    if l.cooldown > 0 { l.cooldown -= 1 ; return false }
+    if !wish.is_finite() || !hero.at.is_finite() || !hero.steer.velocity.is_finite() { return false }
+    if !(hero.radius > 0.0 && hero.radius.is_finite()) { return false }
+    let ground = hero.on_ground() || (jump_pressed && hero.steer.jumped)
+    let go = wish.level()
+    if ground && (!jump_pressed || go.length() <= 0.1) { return false }
+    if !ground && hero.steer.velocity.y > 2.0 { return false }
+    let dir = go.unit_or(hero.steer.velocity.level().unit())
+    let (low, high) = if ground { (l.vault_min, l.vault_max) } else { (l.grab_min, l.grab_max) }
+    let .Some((grip, normal)) = find_rim(hero, dir, low, high, solids) else { return false }
+    if ground {
+        if !l.cross(hero, grip, normal, true, solids) { return false }
+    } else {
+        let hang = grip.plus(normal.times(hero.radius + 0.04)).minus(UP.times(1.4f32.clamp(low, high)))
+        if !ledge_room(hang, hero.radius, solids) { return false }
+        l.to_at = hang
+        let next = hero.at.towards(hang, 0.14)
+        if !ledge_room(next, hero.radius, solids) { return false }
+        hero.at = next
+        l.duration = 0
+        l.mode = .Hanging
+    }
+    l.grip_at = grip
+    l.wall_normal = normal
+    ledge_stop(mut hero)
+    true
+}
+
+pub fn Ledge.step(mut l: Ledge, mut hero: Walker, side: f32, ahead: f32, jump_pressed: bool, drop_pressed: bool, solids: [Solid]) {
+    if !l.active() { return }
+    ledge_stop(mut hero)
+    if !(hero.radius > 0.0 && hero.radius.is_finite()) { l.duration = 0 ; l.mode = .Free ; l.cooldown = 14 ; return }
+    if l.mode == .Hanging {
+        // Check from the hanging place even while the feet are still moving towards it.
+        let probe = Walker { at: l.to_at, ..hero }
+        // Start the ray just over this rim, below any roof that would block a climb.
+        let rise = l.grip_at.y - l.to_at.y
+        let low = (rise - 0.2).max(0.01)
+        let rim = find_rim(probe, l.wall_normal.times(-1.0), low, rise + 0.02, solids)
+        let held = match rim {
+            .Some((grip, normal)) => grip.far_from(l.grip_at) <= 0.01 && normal.dot(l.wall_normal) > 0.999
+            .None => false
+        }
+        if !held || !ledge_room(l.to_at, hero.radius, solids) || drop_pressed { l.mode = .Free ; l.cooldown = 14 ; return }
+        let x = if side.is_finite() { side.clamp(-1.0, 1.0) } else { 0.0 }
+        let z = if ahead.is_finite() { ahead.clamp(-1.0, 1.0) } else { 0.0 }
+        let right = UP.cross(l.wall_normal).unit()
+        if jump_pressed && (x.abs() >= 0.3 || z < -0.3) {
+            let way = right.times(x).plus(l.wall_normal.times((-z).max(0.0))).unit()
+            hero.steer.velocity = way.times(6.0).plus(UP.times(6.5))
+            hero.steer.jumped = true
+            l.mode = .Free
+            l.cooldown = 6
+        } else if hero.at.far_from(l.to_at) > 0.0001 {
+            let next = hero.at.towards(l.to_at, 0.14)
+            if !ledge_room(next, hero.radius, solids) { l.mode = .Free ; l.cooldown = 14 ; return }
+            hero.at = next
+        } else if z > 0.4 || (jump_pressed && z >= 0.0) {
+            let (grip, normal) = (l.grip_at, l.wall_normal)
+            let _ = l.cross(hero, grip, normal, false, solids)
+        } else if x.abs() > 0.1 && l.shimmy_speed.is_finite() {
+            let delta = right.times(x * l.shimmy_speed.max(0.0) * STEP)
+            let next = Walker { at: hero.at.plus(delta), ..hero }
+            let .Some((grip, normal)) = find_rim(next, l.wall_normal.times(-1.0), low, rise + 0.02, solids) else { return }
+            if normal.dot(l.wall_normal) < 0.999 || grip.far_from(l.grip_at.plus(delta)) > 0.01 { return }
+            if !ledge_room(next.at, next.radius, solids) { return }
+            hero.at = next.at
+            l.to_at = next.at
+            l.grip_at = grip
+        }
+        return
+    }
+    if l.timer >= l.duration || ray(l.to_at.plus(UP.times(0.05)), DOWN).first(solids, 0.1).is_none() {
+        l.duration = 0
+        l.mode = .Free
+        return
+    }
+    l.timer += 1
+    let t = l.timer.to_f32() / l.duration.to_f32()
+    let high = vec3(l.from_at.x, l.over_at.y, l.from_at.z)
+    let at = if t < 0.4 { l.from_at.mix(high, Ease.Smooth.at(t / 0.4)) }
+        else if t < 0.8 { high.mix(l.over_at, Ease.Smooth.at((t - 0.4) / 0.4)) }
+        else { l.over_at.mix(l.to_at, Ease.Smooth.at((t - 0.8) / 0.2)) }
+    if !ledge_room(at, hero.radius, solids) { l.duration = 0 ; l.mode = .Free ; l.cooldown = 6 ; return }
+    hero.at = at
+    if l.timer >= l.duration {
+        hero.at = l.to_at
+        l.mode = .Free
+    }
+}

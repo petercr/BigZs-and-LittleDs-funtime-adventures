@@ -1,6 +1,6 @@
 /// Which files a game asks for, and when. All of them at once, but for those that may come while one plays (`.later(..)` in `about`).
 /// Plain data, without a painter. A file has two numbers here: its place among the game's files, models first, then figures, then reflection
-/// pictures, then surfaces, and its turn, by which `orc_want` and `orc_file` count.
+/// pictures, then skies, then surfaces, and its turn, by which `orc_want` and `orc_file` count.
 namespace plain
 
 /// So many later files at most are on their way: then what is needed at once doesn't wait behind twenty others.

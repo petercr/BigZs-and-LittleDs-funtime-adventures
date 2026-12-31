@@ -1,0 +1,127 @@
+/// What a game's things say of themselves: a name, a state, and what one can do with them now. `orc sense` turns it into words for agents and
+/// tests. (`sense.blood` is something else: what somebody IN the game sees, hears and remembers.) Nothing here is asked in a step or for a
+/// picture, so a game that says nothing is the same as before, and one that does plays the same.
+///
+///     fn senses(g: Self, mut s: kit.Senses) {
+///         s.me(g.hero.at, g.eye.yaw)
+///         let door = kit.sensed("cellar door", DOOR, 2.0).is_now(if g.open { "open" } else { "closed" })
+///         s.thing(if g.has_key { door.can("open", USE, 1.5) } else { door.cannot("open", USE, 1.5, "a key") })
+///         s.thing(kit.sensed("loose stone", STONE, 0.4).hidden())        // only for tests
+///     }
+namespace kit
+
+/// Something one can do with it.
+@derive(Eq, Show)
+pub struct Can {
+    /// The word for it: "open", "take".
+    pub verb: str
+    /// The action's number in `about`.
+    pub action: u32
+    /// From how near, metres.
+    pub reach: f32
+    /// Empty: it can be done now. Else what is missing, as a noun and as far as the player knows it: "a key". `orc sense` says "needs a key".
+    pub lacks: str = ""
+    /// Whether one could do it from here, when a `Focus` has looked: near enough, before the player and nothing in between.
+    priv near: Option<bool> = .None
+}
+
+/// One thing. `at` is its foot, `high` how high it is, metres. A name is there once in a game: plays and agents call the thing by it.
+@derive(Eq, Show)
+pub struct Sensed {
+    pub name: str
+    pub at: Vec3
+    pub high: f32
+    pub state: str = ""
+    pub secret: bool = false
+    pub cans: Vec<Can> = []
+    /// How broad it is, metres: a chest is meant also by who looks at its corner.
+    pub wide: f32 = 0.0
+    /// The one that the key acts on now, by a `Focus`.
+    priv meant: bool = false
+}
+pub fn sensed(name: str, at: Vec3, high: f32) -> Sensed { Sensed { name: name.clone(), at, high } }
+/// The state it is in, in a word or two: "closed". Never more than the player could know: a locked door is closed until somebody has tried it.
+pub fn Sensed.is_now(move t: Sensed, state: str) -> Sensed { t.state = state.clone() ; t }
+pub fn Sensed.can(move t: Sensed, verb: str, action: u32, reach: f32) -> Sensed { t.cans.push(Can { verb: verb.clone(), action, reach }) ; t }
+/// The same while it can't be done, with what is missing.
+pub fn Sensed.cannot(move t: Sensed, verb: str, action: u32, reach: f32, lacks: str) -> Sensed {
+    t.cans.push(Can { verb: verb.clone(), action, reach, lacks: lacks.clone() })
+    t
+}
+pub fn Sensed.broad(move t: Sensed, wide: f32) -> Sensed { t.wide = wide ; t }
+/// The player isn't to know of it, whatever is in sight. Only `orc sense --all` tells it, for tests.
+pub fn Sensed.hidden(move t: Sensed) -> Sensed { t.secret = true ; t }
+
+pub struct Senses { priv things: Vec<Sensed>, priv who: Option<(Vec3, f32)> = .None, priv wrong: str = "" }
+
+pub fn Senses.new() -> Senses { Senses { things: [] } }
+/// Who plays: where the feet are, and where they look. Without it the camera counts.
+pub fn Senses.me(mut s: Senses, at: Vec3, yaw: f32) {
+    if at.is_finite() && yaw.is_finite() { s.who = .Some((at, yaw)) } else { s.refuse("the place of who plays, or where they look, is infinite or none at all (NaN)") }
+}
+pub fn Senses.thing(mut s: Senses, move thing: Sensed) {
+    let name = thing.name.clone()
+    if name.is_empty() || name.contains("\n") { s.refuse("a thing has no name, or one with a line end") ; return }
+    if !(thing.at.is_finite() && thing.high.is_finite() && thing.wide.is_finite()) { s.refuse("the place or height of \"$name\" is infinite or none at all (NaN)") ; return }
+    for c in thing.cans { if c.verb.is_empty() || c.verb.contains(" ") || !c.reach.is_finite() { s.refuse("what one can do with \"$name\" needs one word and a reach") ; return } }
+    for t in s.things { if t.name == name { s.refuse("two things are called \"$name\", and nobody could tell which is meant") ; return } }
+    s.things.push(thing)
+}
+/// The game's whole list, with what its `Focus` knows of it: what is in reach, and which one is meant. Before its first `look` it knows nothing, and
+/// then nothing is said of that. Afterwards what it didn't find is out of reach, for the key does nothing with it.
+pub fn Senses.all(mut s: Senses, things: [Sensed], focus: Focus) {
+    if !focus.has_looked() { for t in things { s.thing(t.clone()) } ; return }
+    let on = if focus.on() is .Some(m) { m.name } else { "" }
+    for t in things {
+        let far = focus.far_to(t.name)
+        let cans = [Can { near: .Some(if far is .Some(x) { x <= c.reach } else { false }), ..c.clone() } for c in t.cans]
+        s.thing(Sensed { cans, meant: !t.secret && t.name == on, ..t.clone() })
+    }
+}
+/// Only the first thing that is wrong is told.
+priv fn Senses.refuse(mut s: Senses, why: str) { if s.wrong.is_empty() { s.wrong = why.clone() } }
+
+priv fn sensed_place(mut w: std.json.Writer, v: Vec3) {
+    w.begin_array()
+    w.f64(v.x.to_f64())
+    w.f64(v.y.to_f64())
+    w.f64(v.z.to_f64())
+    w.end_array()
+}
+/// For the host, see cli/CONTRACT.md.
+pub fn Senses.json(s: Senses) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    if !s.wrong.is_empty() { w.field_str("wrong", s.wrong) }
+    if s.who is .Some((at, yaw)) {
+        w.key("me") ; sensed_place(mut w, at)
+        w.field_f64("yaw", yaw.to_f64())
+    }
+    w.key("things")
+    w.begin_array()
+    for t in s.things {
+        w.begin_object()
+        w.field_str("name", t.name)
+        w.key("at") ; sensed_place(mut w, t.at)
+        w.field_f64("high", t.high.to_f64())
+        w.field_str("state", t.state)
+        w.field_bool("secret", t.secret)
+        if t.meant { w.field_bool("meant", true) }
+        w.key("can")
+        w.begin_array()
+        for c in t.cans {
+            w.begin_object()
+            w.field_str("verb", c.verb)
+            w.field_u64("action", c.action.to_u64())
+            w.field_f64("reach", c.reach.to_f64())
+            w.field_str("lacks", c.lacks)
+            if c.near is .Some(near) { w.field_bool("near", near) }
+            w.end_object()
+        }
+        w.end_array()
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}

@@ -78,7 +78,13 @@ pub fn run_job(job: [u8]) -> Vec<u8> {
     let halved = max_side > 0 && (w > max_side || t > max_side)
     let out: Vec<u8> = Vec.with_capacity(HEAD + if halved { w.to_u64() * t.to_u64() * 4 } else { chain_bytes(w, t) })
     for _ in 0..HEAD { out.push(0) }
-    let _ = image.decode_into(encoded, caps, mut out) catch { _ => return failed(ticket, BAD_IMAGE) }
+    // Each by its own way in: the one for all formats brings the decoders of formats along that never get here.
+    if h.format is .Jpeg {
+        let _ = image.decode_jpeg_into(encoded, caps, image.JpegOptions {}, mut out) catch { _ => return failed(ticket, BAD_IMAGE) }
+    } else {
+        let png = image.png_decode(encoded, caps, .Libpng) catch { _ => return failed(ticket, BAD_IMAGE) }
+        out.push_bytes(png.pixels.view_of())
+    }
     if out.len() != HEAD + w.to_u64() * t.to_u64() * 4 { return failed(ticket, BAD_IMAGE) }
     let alpha = h.has_alpha && any_clear(out[HEAD..])
     let to_srgb: Vec<u8> = if use_as == .Color { linear_table() } else { [] }

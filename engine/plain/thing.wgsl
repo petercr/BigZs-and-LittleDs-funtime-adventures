@@ -2,6 +2,8 @@
 
 // Only for solids whose normal map is already on the card.
 const PAINTED = false;
+// painted light, in shaders of its own (own_light.blood)
+const BRUSH = false;
 
 @group(2) @binding(0) var color_picture: texture_2d<f32>;
 @group(2) @binding(1) var normal_picture: texture_2d<f32>;
@@ -64,7 +66,8 @@ struct Point {
   let c = vec4f(corner, 1.0);
   let still = vec3f(dot(x, c), dot(y, c), dot(z, c));
   let foot = vec3f(x.w, y.w, z.w);
-  let wind = swayed(corner, foot, still.y - foot.y, uv.y, sway_of(surface.w));
+  let mark = mark_of(uv.y, shine.x);
+  let wind = swayed(corner, foot, still.y - foot.y, mark, sway_of(surface.w));
   let place = still + wind.xyz;
   // the thing's own sides; a normal is stretched the other way round than a place
   let a = vec3f(x.x, y.x, z.x);
@@ -82,7 +85,8 @@ struct Point {
   out.normal = n + vec3f(0.45, 0.0, 0.3) * (wind.w * length(n));
   out.color = paint.rgb * color.rgb;
   // a shape shines in its colour, a model where it was made to
-  out.glow = select(shine.rgb * color.rgb * MADE_TO_SHINE * max(1.0 + color.a, 0.0), out.color * max(color.a, 0.0), plain);
+  let glowing = shine.rgb;
+  out.glow = select(select(glowing, vec3f(0.0), shine.x <= WIND_MARK) * color.rgb * MADE_TO_SHINE * max(1.0 + color.a, 0.0), out.color * max(color.a, 0.0), plain);
   // a mark for the wind is no place in a picture
   out.uv = select(uv, vec2f(uv.x, -1.0), uv.y <= WIND_MARK);
   out.surface = select(vec2f(paint.a, shine.a), surface.xy, plain);
@@ -90,7 +94,7 @@ struct Point {
   out.half_size = long * 0.5;
   // a corner without pictures may say what it is made of where its place in them would stand
   // surface.w: what it is made of, 0 to 31, 32 when unshaded, 64 when it opens, and its sway from 128 on (thing_bytes in plain.blood)
-  out.kind = vec4u(u32(surface.z) & 3u, max(u32(surface.w) & 31u, select(0u, u32(max(-uv.x - 1.0, 0.0)), uv.y < -0.5)), u32(surface.z) >> 2u, (u32(surface.w) >> 5u) & 3u);
+  out.kind = vec4u(u32(surface.z) & 3u, max(u32(surface.w) & 31u, select(0u, u32(max(-uv.x - 1.0, 0.0)), uv.y < -0.5)), (u32(surface.z) >> 2u) & 1023u, (u32(surface.w) >> 5u) & 3u);
   out.side_x = a / long.x;
   out.side_y = b / long.y;
   out.side_z = d / long.z;
@@ -219,6 +223,49 @@ fn lit(s: Surface, even: vec4f, view: vec3f, place: vec3f, shade: f32, flat_: ve
   return direct_light(s, view, sun.to_sun.xyz, sun.sun_light.rgb * shade) + from_everywhere(s, view) + lamps;
 }
 
+// How much of the usual light a surface keeps with `painted_light`: all of it where it is glass, smooth, wet or metal, none where it is matt.
+fn keeps(s: Surface) -> f32 {
+  if (!BRUSH || s.metallic < 0.0) { return 1.0; }
+  return max(1.0 - smoothstep(0.35, 0.5, s.roughness), smoothstep(0.3, 0.6, s.metallic));
+}
+
+// Light as a painter lays it: a warm side, a cool side and a soft edge between them, and nothing that shines.
+fn brushed(s: Surface, place: vec3f, shade: f32, flat_: vec3f, turn: f32) -> vec3f {
+  let warm = smoothstep(-0.14, 0.92, dot(s.normal, sun.to_sun.xyz)) * shade;
+  // the edge of the light has a colour of its own, as where wet paint runs together
+  let edge = warm * (1.0 - warm) * 4.0;
+  let sunny = sun.sun_light.rgb / PI;
+  let cool = ambient_from(vec3f(0.0, 1.0, 0.0)) * mix(vec3f(0.84, 0.93, 1.22), vec3f(1.0), warm) * (0.80 + 0.20 * s.normal.y) * mix(0.62, 1.0, s.occlusion);
+  // lamps reach as far as in `lit`, with the same soft edge as the sun
+  var given = vec3f(0.0);
+  for (var i = 0u; i < u32(frame.nebula.w); i++) {
+    let lamp = frame.lamps[i * 2u];
+    let way = lamp.xyz - place;
+    if (dot(way, way) >= lamp.w * lamp.w) { continue; }
+    let far = length(way);
+    let left = clamp(1.0 - pow(far / lamp.w, 4.0), 0.0, 1.0);
+    let light = frame.lamps[i * 2u + 1u];
+    let side = smoothstep(-0.14, 0.92, dot(s.normal, way / max(far, 0.001)));
+    if (left > 0.0 && side > 0.0) { given += light.rgb * (left * left / (far * far + light.w * light.w + 0.15) * lamp_shadow(i, place, flat_, turn) * side / PI); }
+  }
+  // in `lit` much of a lamp's spot on matt ground is gloss. Here paint has to show it: twice the light, more of its colour, a higher end
+  given = mix(given, vec3f(dot(given, vec3f(0.33))), 0.15) * 2.0;
+  given /= 1.0 + max(given.r, max(given.g, given.b)) / 0.8;
+  return s.albedo * (sunny * warm * 0.92 + cool * (1.0 - 0.25 * warm) + sunny * vec3f(1.05, 0.70, 0.52) * edge * 0.07 + given * mix(1.0, s.occlusion, 0.7));
+}
+
+// The light on a surface, painted or not. `nook`: how much of the sun a narrow corner leaves, finer than a shadow map can tell.
+fn light_on(s: Surface, even: vec4f, view: vec3f, place: vec3f, shade: f32, nook: f32, flat_: vec3f, turn: f32) -> vec3f {
+  let keep = keeps(s);
+  if (keep >= 1.0) { return lit(s, even, view, place, shade * nook, flat_, turn); }
+  let soft = brushed(s, place, shade, flat_, turn);
+  if (keep <= 0.0) { return soft; }
+  return mix(soft, lit(s, even, view, place, shade * nook, flat_, turn), keep);
+}
+
+// Looks into the sun's shadow maps: four are enough for the broad edge of painted light.
+fn sun_looks(s: Surface) -> i32 { return select(i32(sun.maps.y), min(4, i32(sun.maps.y)), keeps(s) <= 0.0); }
+
 // Points are thrown away last, after everything is worked out: with a loop after a discard Safari can make NaN of what the shader
 // gives, which shows as bright dots. A hole in a cutout comes back with a negative alpha.
 @fragment fn fs(incoming: Point, @builtin(front_facing) front_face: bool) -> @location(0) vec4f {
@@ -273,6 +320,8 @@ fn light_at(p: Point) -> vec4f {
   let near = 1.0 - clamp(pixel * 40.0, 0.0, 1.0);
   let fine = 1.0 - clamp(pixel * 90.0, 0.0, 1.0);
   var made = Made(vec3f(1.0), vec4f(0.0), 0.0, 1.0, 0.0, 1.0);
+  // painted light: matt things without relief, and without the grain that nothing but plain paint and single leaves have
+  let matt = BRUSH && p.surface.x > 0.5 && p.surface.y >= 0.0 && p.surface.y < 0.5;
   // a picture of its stuff, if there is one, or else a pattern
   let picture_of = frame.laid[min(kind, 15u)];
   let is_laid = !painted_on && picture_of.x > 0.0;
@@ -289,7 +338,7 @@ fn light_at(p: Point) -> vec4f {
     made.rough = on.rough - 0.6 + 0.4 * (1.0 - on.open);
     made.metal = select(1.0, on.metal, kind == METAL || kind == RUST);
     lean = on.lean;
-  } else if (!painted_on) { made = made_of(kind, p.within, side, long, select(1.0, h.y - p.within.y, p.kind.x == BOX || p.kind.x == CYLINDER), near, fine, frame.right.w > 0.0); }
+  } else if (!painted_on && !(matt && (kind == 0u || kind == LEAF))) { made = made_of(kind, p.within, side, long, select(1.0, h.y - p.within.y, p.kind.x == BOX || p.kind.x == CYLINDER), near, fine, frame.right.w > 0.0); }
   // end: surface patterns
   // a step from one pixel to the next can't be steeper than this, or edges of things would sparkle
   let most = pixel * 0.7;
@@ -301,8 +350,9 @@ fn light_at(p: Point) -> vec4f {
   // `n` leans already where a picture has said how
   let even = vec4f(select(n, normalize(p.normal), painted_on), select(0.3, 1.4, kind == GRASS));
   if (is_laid) { n = normalize(n + p.side_x * lean.x + p.side_y * lean.y + p.side_z * lean.z); }
-  else if (!painted_on && frame.right.w > 0.0) { n = bumped(n, across, down, by_x, by_y); }
+  else if (!painted_on && frame.right.w > 0.0 && !matt) { n = bumped(n, across, down, by_x, by_y); }
 
+  let eye = select(vec3f(0.0, select(0.0, 2.0 * frame.wet.x, in_mirror), 0.0), frame.see.xyz, frame.see.w < 0.0);
   // the last slope is taken, and the lamps needn't be worked out for what is thrown away
   // mask test
   if (hidden(p)) { return vec4f(0.0); }
@@ -323,7 +373,7 @@ fn light_at(p: Point) -> vec4f {
   if (kind == OLD_STONE) { s.albedo *= mix(vec3f(0.42, 0.37, 0.28), vec3f(1.0), smoothstep(0.30, 0.92, seen)); }
 
   // the mirror's eye is as far below the floor as the camera is above it
-  let view = normalize(vec3f(0.0, select(0.0, 2.0 * frame.wet.x, in_mirror), 0.0) - p.place);
+  let view = normalize(eye - p.place);
   // part: wet floor shading =>
   if (frame.wet.y > 0.0 && !in_mirror && abs(p.place.y - frame.wet.x) < 0.03 && normalize(p.normal).y > 0.95) {
     // water stands where the floor is lowest, and in soft spots a few steps wide
@@ -366,8 +416,12 @@ fn light_at(p: Point) -> vec4f {
   // A leaf also takes light from behind. Use the final slope, including any puddle.
   let faces_sun = kind == LEAF || dot(s.normal, sun.to_sun.xyz) > -0.24 * s.soft;
   // part: sun shadow sampling => shade = 1.0;
-  if (faces_sun && unshaded == 0u && any(sun.sun_light.rgb > vec3f(0.0))) { shade = sun_shadow(p.place, flat_, p.at.xy); }
+  if (faces_sun && unshaded == 0u && any(sun.sun_light.rgb > vec3f(0.0))) { shade = sun_shadow_by(p.place, flat_, p.at.xy, sun_looks(s)); }
   // end: sun shadow sampling
+  // by itself, for leaves let a part of the sun through whatever else shades them
+  var cloud = 1.0;
+  if (unshaded == 0u) { cloud = cloud_shade(p.place); }
+  shade *= cloud;
   let turn = select(dither(p.at.xy) * 6.2831853, -1.0, unshaded == 1u);
   if (p.surface.y < 0.0) {
     // the tint darkens what is behind it more than it shines itself, or the pane would look like milk
@@ -382,13 +436,12 @@ fn light_at(p: Point) -> vec4f {
     let cover = tint + (1.0 - tint) * flat_on;
     return vec4f(min(in_haze((mix(bare, painted, 0.35) * tint + bare * (1.0 - tint)) / cover + shine_of_its_own, p.place), vec3f(20000.0)), cover);
   }
-  // in a narrow corner a little of the sun is lost too, finer than a shadow map can tell
-  var c = lit(s, even, view, p.place, shade * mix(1.0, s.occlusion, 0.35), flat_, turn);
+  var c = light_on(s, even, view, p.place, shade, mix(1.0, s.occlusion, 0.35), flat_, turn);
   if (kind == LEAF) {
     // the sun shines through a leaf, warm and yellow green, most where one looks towards it
     let through = 0.55 * saturate(-dot(n, sun.to_sun.xyz)) + 0.75 * pow(saturate(-dot(view, sun.to_sun.xyz)), 5.0);
     c += s.albedo * vec3f(1.5, 1.25, 0.35) * sun.sun_light.rgb * (shade * s.occlusion * through / PI);
   }
   // brighter than this the card has no number for
-  return vec4f(min(in_haze(c + shine_of_its_own, p.place), vec3f(20000.0)), 1.0);
+  return vec4f(min(in_haze(c + shine_of_its_own, select(p.place, p.place - eye, frame.see.w < 0.0)), vec3f(20000.0)), 1.0);
 }

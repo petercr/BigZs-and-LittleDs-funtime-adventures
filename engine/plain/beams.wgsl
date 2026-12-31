@@ -1,5 +1,5 @@
 // Light in dusty air: how much sunlight on the way from the eye to what it sees is scattered towards it. Half the size of the light,
-// one ray for each pixel, with looks into the sun's shadow maps along it. Behind frame.wgsl and the sun's functions; beams.blood
+// one ray for each pixel, with looks into the sun's shadow maps along it. Behind frame.wgsl, the sun's functions and air.wgsl; beams.blood
 // says what comes after it. After a change: node kit/plain/make-shader.mjs
 
 @group(2) @binding(0) var depth_picture: texture_depth_2d;
@@ -70,7 +70,7 @@ fn sunny(place: vec3f) -> f32 {
     let t = (f32(i) + first) / f32(looks);
     let d = far * t * (0.4 + 0.6 * t);
     let lit = sunny(way * d);
-    if (lit > 0.0) { sum += lit * streaks(way * d) * (0.4 + 1.2 * t) * exp(-d * frame.beams.x * 0.15); }
+    if (lit > 0.0) { sum += lit * cloud_shade(way * d) * streaks(way * d) * (0.4 + 1.2 * t) * exp(-d * frame.beams.x * 0.15); }
   }
   // dust throws most of the light on, less to the side and back (Henyey and Greenstein, 0.45)
   let c = dot(way, sun.to_sun.xyz);

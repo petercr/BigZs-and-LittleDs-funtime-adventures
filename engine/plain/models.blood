@@ -2,7 +2,7 @@
 namespace plain
 
 /// A part of a model that is one draw: corners as thing.wgsl reads them, 64 bytes each, and the indices.
-struct Piece { material: Option<u64>, glass: bool, both: bool, masked: bool, cuts: std.bytes.Bytes, corners: std.bytes.Bytes, indices: Vec<u32>, count: u32 }
+struct Piece { material: Option<u64>, glass: bool, both: bool, masked: bool, season: bool = false, form: Option<f32> = .None, cuts: std.bytes.Bytes, corners: std.bytes.Bytes, indices: Vec<u32>, count: u32 }
 
 /// So many corners a buffer holds that every card takes: 256 MiB.
 const MOST_CORNERS: u64 = 4194304
@@ -35,16 +35,19 @@ fn pieces(m: model.Model) -> Vec<Piece> {
         let .Some(which) = node.mesh else { continue }
         let mesh = m.meshes[which]
         let mirrored = is_mirrored(place)
+        let form = form_of(node.name)
         for part in mesh.primitives {
             let shows: Option<u64> = if part.material is .Some(i) && has_pictures(m, i) { .Some(i) } else { .None }
             let glass = if part.material is .Some(i) { m.materials[i].alpha == .Blend } else { false }
             let both = if part.material is .Some(i) { m.materials[i].double_sided } else { false }
-            let cut = cut_of(m, part.material)
-            let k = out.view_of().find_index { p => p.material == shows && p.glass == glass && p.both == both && p.masked == cut.is_some() } ?? out.len()
-            if k == out.len() { out.push(Piece { material: shows, glass, both, masked: cut.is_some(), cuts: std.bytes.Bytes.new(), corners: std.bytes.Bytes.new(), indices: [], count: 0 }) }
+            let season = has_season(m, part.material)
+            let cut = if season { Option<(f32, f32)>.None } else { cut_of(m, part.material) }
+            let k = out.view_of().find_index { p => p.material == shows && p.glass == glass && p.both == both && p.masked == cut.is_some() && p.season == season && p.form == form } ?? out.len()
+            if k == out.len() { out.push(Piece { material: shows, glass, both, masked: cut.is_some(), season, form, cuts: std.bytes.Bytes.new(), corners: std.bytes.Bytes.new(), indices: [], count: 0 }) }
             let s = surface(m, part.material)
+            let autumn = if part.material is .Some(i) && season { Option<u32>.Some(autumn_of(m.materials[i].name)) } else { Option<u32>.None }
             for v in part.first_vertex..part.first_vertex + part.vertex_count {
-                corner(mut out[k].corners, mesh, v, place, s, shows.is_some())
+                corner(mut out[k].corners, mesh, v, place, s, shows.is_some(), autumn, true)
                 if cut is .Some(pair) { cut_corner(mut out[k].cuts, mesh, v, pair) }
             }
             for t in 0..part.index_count / 3 {
@@ -108,7 +111,7 @@ fn wind_mark(w: [f32; 4]) -> f32 {
     if bend + loose + flutter == 0 { return 0.0 }
     -4096.0 - (bend + loose * 128 + w[2].clamp(0.0, 1000000.0).to_u32() % 64 * 8192 + flutter * 524288).to_f32()
 }
-priv fn corner(mut b: std.bytes.Bytes, mesh: model.Mesh, k: u64, place: model.Affine, s: Surface, shows: bool) {
+priv fn corner(mut b: std.bytes.Bytes, mesh: model.Mesh, k: u64, place: model.Affine, s: Surface, shows: bool, autumn: Option<u32>, sways: bool) {
     let v = k * model.VERT_FLOATS
     let at = place.point(model.Vec3 { x: mesh.verts[v], y: mesh.verts[v + 1], z: mesh.verts[v + 2] })
     let n = normal(place, [mesh.verts[v + 3], mesh.verts[v + 4], mesh.verts[v + 5]])
@@ -116,12 +119,16 @@ priv fn corner(mut b: std.bytes.Bytes, mesh: model.Mesh, k: u64, place: model.Af
     // without pictures there is room to say what it is made of, both below 0: thing.wgsl reads it
     // and how the wind takes it, from two channels that mean nothing in a file without pictures
     let (across, down) = if shows { (mesh.verts[v + 6], mesh.verts[v + 7]) } else {
-        let mark = wind_mark(blown(mesh.verts[v + 6], mesh.verts[v + 7], if mesh.colors.is_empty() { 1.0 } else { mesh.colors[k * 4 + 3] }))
+        let mark = if !sways { 0.0 } else { wind_mark(blown(mesh.verts[v + 6], mesh.verts[v + 7], if mesh.colors.is_empty() { 1.0 } else { mesh.colors[k * 4 + 3] })) }
         (-1.0 - s.look.to_f32(), if mark < 0.0 { mark } else { -1.0f32 })
     }
+    // with pictures the wind stands where its own light would, if it has none. Never in a figure: figure.wgsl takes it for light, and one below 0 would swallow all other
+    let shine = s.shine
+    let metal = if autumn.is_some() { 0.0 } else { s.metal }
+    if autumn is .Some(c) { shine = leaf_shine(mesh, k, c) } else if sways && shows && s.shine[0] + s.shine[1] + s.shine[2] <= 0.0 { let mark = blown_with_pictures(mesh, k, 0.0) ; if mark < 0.0 { shine = [mark, 0.0, 0.0] } }
     for x in [
         at.x, at.y, at.z, n.x, n.y, n.z, across, down,
-        s.color[0] * paint[0], s.color[1] * paint[1], s.color[2] * paint[2], s.rough, s.shine[0], s.shine[1], s.shine[2], s.metal,
+        s.color[0] * paint[0], s.color[1] * paint[1], s.color[2] * paint[2], s.rough, shine[0], shine[1], shine[2], metal,
     ] { b.push_u32_le(x.to_bits()) }
 }
 /// A normal is stretched the other way round than a place: across the two other sides.

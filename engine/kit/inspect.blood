@@ -1,0 +1,102 @@
+/// Looking at a thing held in front of the camera. The game draws and lights it.
+namespace kit
+
+@derive(Copy, Eq, Show)
+priv struct HeldView {
+    yaw: f32 = 0.0
+    tilt: f32 = 0.0
+    zoom: f32 = 1.0
+}
+
+// A slow picture gives all of its mouse travel to the first step. Average four steps.
+@derive(Copy, Eq, Show)
+priv struct Travel {
+    last: f32 = 0.0
+    second: f32 = 0.0
+    third: f32 = 0.0
+}
+
+priv fn Travel.speed(mut t: Travel, by: f32) -> f32 {
+    let sum = by + t.last + t.second + t.third
+    t.third = t.second
+    t.second = t.last
+    t.last = by
+    (sum / (4.0 * STEP)).clamp(-5.0, 5.0)
+}
+
+@derive(Copy, Eq, Show)
+pub struct Inspect {
+    priv weight: f32
+    priv rest: HeldView
+    priv before: HeldView
+    priv now: HeldView
+    priv goal: HeldView
+    priv calm: HeldView
+    priv across: Travel = Travel {}
+    priv up: Travel = Travel {}
+    priv spin: f32 = 0.0
+    priv tip: f32 = 0.0
+}
+
+/// Weight from 0 to 1. Tip a card a little so it does not mirror a light straight back.
+pub fn inspect(weight: f32, flat: bool = false) -> Inspect {
+    let rest = HeldView { tilt: if flat { 0.2 } else { 0.0 } }
+    Inspect { weight: if weight.is_finite() { weight.clamp(0.0, 1.0) } else { 0.0 },
+        rest, before: rest, now: rest, goal: rest, calm: rest }
+}
+
+priv fn inspect_by(x: f32) -> f32 { if x.is_finite() { x.clamp(-std.f32.PI, std.f32.PI) } else { 0.0 } }
+
+/// Needs .Look. While held, give the look to the thing and leave it out of the camera step.
+/// Positive wheel notches bring it closer.
+pub fn Inspect.step(mut v: Inspect, moves: Moves, held: bool, home: bool) {
+    v.before = v.now
+    let (dx, dy) = (0.0f32, 0.0f32)
+    if home || !held { v.across = Travel {} ; v.up = Travel {} }
+    if home {
+        v.calm = v.rest
+        v.spin = 0.0 ; v.tip = 0.0
+        v.goal = v.rest
+    } else {
+        if held {
+            dx = inspect_by(moves.look_x)
+            dy = -inspect_by(moves.look_y)
+            v.spin = v.across.speed(dx)
+            v.tip = v.up.speed(dy)
+            v.calm.yaw = turn_between(0.0, v.calm.yaw + dx)
+            v.calm.tilt = (v.calm.tilt + dy).clamp(-degrees(90.0), degrees(90.0))
+        } else {
+            // Integrate the dying turn over the whole step. Heavy things run on twice as long.
+            let seconds = 0.08 + 0.08 * v.weight
+            let keep = (-STEP / seconds).exp()
+            dx = v.spin * seconds * (1.0 - keep)
+            dy = v.tip * seconds * (1.0 - keep)
+            v.spin *= keep
+            v.tip *= keep
+            if v.spin.abs() + v.tip.abs() < 0.04 { v.spin = 0.0 ; v.tip = 0.0 }
+        }
+        v.goal.yaw = turn_between(0.0, v.goal.yaw + dx)
+        v.goal.tilt = (v.goal.tilt + dy).clamp(-degrees(90.0), degrees(90.0))
+        if moves.wheel.is_finite() {
+            v.goal.zoom = (v.goal.zoom * (0.1 * moves.wheel.clamp(-20.0, 20.0)).exp()).clamp(0.5, 2.6)
+        }
+    }
+    let lag = (if held { 0.009f32 } else { 0.027 }) + 0.042 * v.weight
+    let k = 1.0 - (-STEP / lag).exp()
+    let turn = turn_between(v.now.yaw, v.goal.yaw)
+    v.now.yaw = turn_between(0.0, v.now.yaw + k * turn)
+    v.now.tilt += k * (v.goal.tilt - v.now.tilt)
+    v.now.zoom += (1.0 - (-STEP / 0.066).exp()) * (v.goal.zoom - v.now.zoom)
+    if turn.abs() < 0.0002 { v.now.yaw = v.goal.yaw }
+    if (v.now.tilt - v.goal.tilt).abs() < 0.0002 { v.now.tilt = v.goal.tilt }
+    if (v.now.zoom - v.goal.zoom).abs() < 0.0002 { v.now.zoom = v.goal.zoom }
+}
+
+/// Turn relative to the camera, then scale about the middle of the thing.
+pub fn Inspect.seen(v: Inspect, between: f32, calm: bool = false) -> (Turn, f32) {
+    if calm { return (turn_about(UP, v.calm.yaw).then(turn_about(RIGHT, v.calm.tilt)), v.goal.zoom) }
+    let t = if between.is_finite() { between.clamp(0.0, 1.0) } else { 1.0 }
+    let yaw = v.before.yaw + turn_between(v.before.yaw, v.now.yaw) * t
+    let tilt = v.before.tilt + (v.now.tilt - v.before.tilt) * t
+    (turn_about(UP, yaw).then(turn_about(RIGHT, tilt)), v.before.zoom + (v.now.zoom - v.before.zoom) * t)
+}

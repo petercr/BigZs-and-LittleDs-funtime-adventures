@@ -95,7 +95,7 @@ fn puffs(p: vec2f, which: u32) -> f32 {
     let cover = smoothstep(0.15, 0.75, thick * 1.35 * (1.0 - off * off)) * p.look.y * free;
     // a ball of air: lit from where the sun is
     let n = normalize(frame.right.xyz * p.spot.x + frame.up.xyz * p.spot.y - normalize(p.place) * 0.9);
-    let day = sun.sun_light.rgb / PI * (dot(n, sun.to_sun.xyz) * 0.35 + 0.5) + ambient_from(n);
+    let day = sun.sun_light.rgb / PI * (dot(n, sun.to_sun.xyz) * 0.35 + 0.5) * cloud_shade(p.place) + ambient_from(n);
     return vec4f(in_haze(p.light * day, p.place), cover * 0.85);
   }
   if (is_fan) {

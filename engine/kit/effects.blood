@@ -134,6 +134,44 @@ pub fn Picture.motes(mut p: Picture, seed: u64, name: str, middle: Vec3, room: V
         p.sprites.push(Sprite { look: .Dust, at, tail: at, size, color, bright, fade, kind: a })
     }
 }
+@derive(Copy, Eq, Show)
+pub enum FallKind { Rain, Snow }
+
+/// Falling drops or flakes in a box that follows the camera. Wind is horizontal, in metres per second, up to 100.
+pub fn Picture.precipitation(mut p: Picture, seed: u64, kind: FallKind, middle: Vec3, room: Vec3, count: u32, wind: Vec3, color: Color) {
+    let air = if wind.length().is_finite() { wind.level().at_most(100.0) } else { Vec3 {} }
+    p.falling(seed, kind, middle, room, count, air, air.times(p.time), color)
+}
+
+// A steady wind gives speed times time. Weather can give the distance travelled through a changing wind.
+fn Picture.falling(mut p: Picture, seed: u64, kind: FallKind, middle: Vec3, room: Vec3, count: u32, wind: Vec3, drift: Vec3, color: Color) {
+    if count == 0 || !middle.is_finite() || !room.is_finite() || !p.time.is_finite() || !drift.is_finite() { return }
+    let room = a_room(room)
+    let rain = kind == .Rain
+    let r = dice(seed, if rain { "rain" } else { "snow" })
+    let gone = if rain { drift.plus(DOWN.times(16.0 * p.time)) } else { drift.times(0.6).plus(DOWN.times(1.8 * p.time)) }
+    if !gone.is_finite() { return }
+    let streak = wind.plus(DOWN.times(16.0)).times(0.045)
+    let along = if rain { streak.times(1.0 / streak.dot(streak)) } else { Vec3 {} }
+    for _ in 0..std.num.min(count, 1200) {
+        let (a, b, c) = (r.unit_f32(), r.unit_f32(), r.unit_f32())
+        let sway = if rain { 0.0f32 } else { (p.time * 1.25 + b * std.f32.TAU).sin() * 0.22 }
+        let at = vec3(floats_in(a, gone.x + sway, middle.x, room.x), floats_in(b, gone.y, middle.y, room.y), floats_in(c, gone.z, middle.z, room.z))
+        if !at.is_finite() { continue }
+        let edge = ((at.x - middle.x).abs() / room.x).max((at.y - middle.y).abs() / room.y).max((at.z - middle.z).abs() / room.z)
+        // A streak can cross the lens even when both ends are far enough away.
+        let eye = at.minus(p.camera.at)
+        let nearest = if rain { eye.minus(streak.times(eye.dot(along).clamp(0.0, 1.0))) } else { eye }
+        let clear = ((nearest.length() - 0.7) / 0.9).clamp(0.0, 1.0)
+        let fade = ((0.5 - edge) * 8.0).clamp(0.0, 1.0) * clear
+        if rain {
+            p.sprite(Sprite { look: .Spark, at, tail: at.minus(streak), size: 0.014, bright: 0.9, color, fade })
+        } else {
+            p.sprite(Sprite { look: .Dust, at, tail: at, size: r.range_f32(0.035, 0.065), color, fade })
+        }
+    }
+}
+
 /// Without a side of 0. One that is no number stays as it is, so that the game hears of it.
 priv fn a_room(r: Vec3) -> Vec3 { if r.is_finite() { vec3(r.x.abs().max(0.001), r.y.abs().max(0.001), r.z.abs().max(0.001)) } else { r } }
 priv fn floats_in(share: f32, gone: f32, middle: f32, room: f32) -> f32 {
@@ -158,5 +196,69 @@ pub fn Picture.debris(mut p: Picture, seed: u64, name: str, shape: Shape, middle
         let there = ((0.5 - edge) * 10.0).clamp(0.0, 1.0)
         if there <= 0.0 { continue }
         p.add(Thing { shape, at, size: vec3(size, size, size).times(there), turn: turn_about(axis, first + spin * p.time), color: color.mix(rgb(0x000000), 1.0 - shade), casts: false })
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Arc {
+    /// Width in metres.
+    pub width: f32 = 0.035
+    /// Bend as a share of the length, from 0 to 0.6.
+    pub jagged: f32 = 0.22
+    /// Segments in the main bolt, from 2 to 32.
+    pub steps: u32 = 10
+    /// Short branches, from 0 to 4. They need at least four segments in the main bolt.
+    pub forks: u32 = 1
+    /// Shapes per second. Zero keeps the same shape.
+    pub rate: f32 = 12.0
+    pub color: Color = Color { r: 160, g: 225, b: 255 }
+    pub bright: f32 = 5.0
+    pub fade: f32 = 1.0
+}
+
+/// A wire or a bolt of lightning. Only the picture changes, never what it strikes.
+pub fn Picture.arc(mut p: Picture, seed: u64, name: str, from: Vec3, to: Vec3, arc: Arc) {
+    if !from.is_finite() || !to.is_finite() || !p.time.is_finite() { return }
+    if !(arc.fade > 0.0 && arc.fade.is_finite() && arc.width > 0.0 && arc.width.is_finite()) { return }
+    if !(arc.jagged.is_finite() && arc.bright.is_finite() && arc.rate.is_finite()) { return }
+    let span = to.minus(from)
+    let dist = span.length()
+    if !dist.is_finite() || dist < 0.001 { return }
+    let steps = std.num.min(std.num.max(arc.steps, 2), 32)
+    let forks = if steps < 4 { 0 } else { std.num.min(arc.forks, 4) }
+    let fade = arc.fade.min(1.0)
+    let bright = arc.bright.clamp(0.0, 20.0)
+    let rate = arc.rate.clamp(0.0, if p.calm { 2.0 } else { 30.0 })
+    let tick = (p.time * rate).floor().clamp(0.0, 1.0e12).to_u64()
+    let r = dice(seed ^ std.rand.splitmix_mix(tick), name)
+    let way = span.unit()
+    let u = way.cross(if way.y.abs() > 0.9 { RIGHT } else { UP }).unit()
+    let v = way.cross(u)
+    let bend = dist * arc.jagged.clamp(0.0, 0.6) / steps.to_f32().sqrt()
+    let first = p.sprites.len()
+    let tail = from
+    for i in 1..=steps {
+        let at = to
+        if i < steps {
+            let t = i.to_f32() / steps.to_f32()
+            let shift = bend * 4.0 * t * (1.0 - t)
+            at = from.mix(to, t).plus(u.times(r.range_f32(-1.0, 1.0) * shift)).plus(v.times(r.range_f32(-1.0, 1.0) * shift))
+        }
+        p.sprite(Sprite { look: .Spark, at, tail, size: arc.width, color: arc.color, bright, fade })
+        tail = at
+    }
+    // Fork from an actual bend, short of either end. The main bolt stays the same for any fork count.
+    for _ in 0..forks {
+        let k = r.below(steps.to_u64() - 1)
+        tail = p.sprites[first + k].at
+        let angle = r.range_f32(0.0, std.f32.TAU)
+        let side = u.times(angle.cos()).plus(v.times(angle.sin()))
+        for alpha in [0.8f32, 0.5, 0.25] {
+            let tilt = degrees(r.range_f32(25.0, 45.0))
+            let part = way.times(tilt.cos()).plus(side.times(tilt.sin()))
+            let at = tail.plus(part.times(dist * 0.075))
+            p.sprite(Sprite { look: .Spark, at, tail, size: arc.width * 0.55, color: arc.color, bright, fade: fade * alpha })
+            tail = at
+        }
     }
 }

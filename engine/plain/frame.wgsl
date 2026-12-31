@@ -5,7 +5,7 @@ struct Frame {
   matrix: mat4x4f,
   // to the picture's right and upper edge and to its middle, one metre ahead; right.w: the level, 0 low to 2 high;
   // up.w: how much of the vivid tone curve (tone.wgsl); ahead.w: how thick the low mist is at its level, sun.w: that level above the camera, sun_color.w: 1 / how high it is;
-  // sky.w: share of the game's baked reflection picture (0 for the sky alone)
+  // sky.w: share of the game's baked reflection picture (0 for the sky alone); horizon.w: how thick a cloud is that throws shade (air.wgsl)
   right: vec4f,
   up: vec4f,
   ahead: vec4f,
@@ -35,11 +35,20 @@ struct Frame {
   laid: array<vec4f, 16>,
   // light in dusty air: how much of it a metre scatters, how far one looks, in how many looks (beams.wgsl)
   beams: vec4f,
-  // point to keep in sight, relative to the eye, and radius there (zero when off)
+  // point to keep in sight, relative to the eye, and radius there (zero when off). Negative radius gives a screen camera's offset
   see: vec4f,
   // which way the wind blows (x, z), how strong, and how much of that comes in gusts; where the camera is in the world (wind.wgsl)
   wind: vec4f,
   eye: vec4f,
+  // shadows of clouds: how far their pattern has moved, how many clouds go on a metre, how dark they are, 0 for none (air.wgsl)
+  drift: vec4f,
+  // the game's own sky: how much of it, how turned, how bright, how much of its height a radian takes; then sixteen colours of its air, once
+  // round the horizon (air.wgsl, painted_sky.wgsl)
+  painted: array<vec4f, 17>,
+  // Edges, loss of colour, tint and night vision. Edge colour and lens rain. Tint and reduced motion.
+  filter_a: vec4f,
+  filter_b: vec4f,
+  filter_c: vec4f,
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 

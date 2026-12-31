@@ -75,7 +75,7 @@ fn mirror_sight(picture: kit.Picture, aspect: f32) -> Sight {
     s
 }
 /// Paints it. `frame`: the bytes of the picture's own frame, which it takes over but for the way it looks.
-fn Painter.paint_mirror<O: Others>(mut p: Painter, others: O, picture: kit.Picture, frame: [u8], draws: [Draw], aspect: f32, view: View) {
+fn paint_mirror<G: kit.Game, O: Others>(mut p: Painter, others: O, picture: kit.Picture, frame: [u8], draws: [Draw], aspect: f32, view: View, sky: Option<u32>) {
     let c = picture.camera
     let edge = (c.lens * 0.5).tan()
     let (r, u) = (c.right().times(edge * aspect), c.up.times(edge))
@@ -100,11 +100,10 @@ fn Painter.paint_mirror<O: Others>(mut p: Painter, others: O, picture: kit.Pictu
     p.out.use_group(3, INNER_GROUP)
     if !draws.is_empty() {
         p.out.vertices(1, THINGS, 0)
-        p.draw_things(draws, THING_ALONE)
+        light_things<G>(mut p, draws, THING_ALONE, MIRROR_FRAME_GROUP, HARM_MIRROR_GROUP)
     }
     others.mirror(view, mut p)
-    p.out.use_pipeline(PIPELINES + SKY)
-    p.out.draw(3, 1, 0, 0)
+    p.paint_sky(sky)
     p.out.end_pass()
     for n in 1..MIRROR_SIZES { p.over(SHRINK, MIRRORED, n, MIRROR_GROUPS + n - 1, black) }
 }

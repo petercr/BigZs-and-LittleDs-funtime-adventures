@@ -1,0 +1,59 @@
+/// One square target per live feed. The camera supplies the aspect of the face.
+namespace plain
+
+priv const SCREEN_SHADER: u32 = 129
+priv const SCREEN_PIPELINE: u32 = 130
+priv const SCREENS: u32 = 131
+priv const SCREEN_TARGETS: u32 = 132
+priv const MAX_SCREENS: u64 = 4
+
+fn Painter.prepare_screens(mut p: Painter) {
+    if p.screens_ready { return }
+    p.screens_ready = true
+    p.out.buffer(SCREENS, 64 * MAX_SCREENS, render.VERTEX)
+    p.out.shader(SCREEN_SHADER, "$FRAME_WGSL${sun.WGSL}$AIR_WGSL$SCREEN_WGSL")
+    let quad = render.VertexSlot { stride: 64, per_instance: true, attrs: [(0, 0, .F32x4), (1, 16, .F32x4), (2, 32, .F32x4), (3, 48, .F32x4)] }
+    p.out.pipeline(SCREEN_PIPELINE, render.Pipeline { shader: SCREEN_SHADER, layouts: [FRAME_LAYOUT, p.light.layout(), ONE_LAYOUT], slots: [quad], targets: [.Rgba16Float], depth: .Some(.Greater) })
+}
+
+fn Painter.screens(mut p: Painter, picture: kit.Picture, camera: View, frame: [u8], draws: [Draw], blocks: [Block], bytes: [u8], first: u32, mut more: std.bytes.Bytes) -> (u32, Vec<OtherView>) {
+    if picture.screens.is_empty() { return (0, []) }
+    let faces: Vec<Face> = []
+    let eye = picture.camera.at
+    for i in 0..picture.screens.len() {
+        let s = picture.screens[i]
+        nearest(mut faces, MAX_SCREENS, camera, eye, i, s.at, s.turn, s.wide, s.high, s.reach, 0.0)
+    }
+    if faces.is_empty() { return (0, []) }
+    p.prepare_screens()
+    let side = 256u32 + 128 * p.level
+    let quads = std.bytes.Bytes.with_capacity(64 * MAX_SCREENS)
+    let views: Vec<OtherView> = []
+    for f in faces {
+        let s = picture.screens[f.index]
+        let aspect = s.wide / s.high
+        let c = s.camera.placed(aspect)
+        let offset = c.at.minus(eye)
+        let edge = (c.lens * 0.5).tan()
+        let m = c.matrix(aspect)
+        // The shared vertices and lights are relative to the main eye.
+        for k in 0..4u64 { m[12 + k] -= m[k] * offset.x + m[4 + k] * offset.y + m[8 + k] * offset.z }
+        let id = SCREEN_TARGETS + views.len().to_u32() * VIEW_IDS
+        views.push(p.other_view(id, (side, side), frame, m, eye, offset.y, c.right().times(edge * aspect), c.up.times(edge), c.ahead,
+            [0.0, 0.0, 0.0, 1.0], [offset.x, offset.y, offset.z, -1.0], draws, blocks, bytes, first, mut more))
+        let tint = s.tint.light().times(s.glow.clamp(0.0, 1000.0))
+        let _ = put(mut quads, [f.at.x, f.at.y, f.at.z, 0.0, f.right.x, f.right.y, f.right.z, 0.0,
+            f.up.x, f.up.y, f.up.z, 0.0, tint.x, tint.y, tint.z, s.scanlines.clamp(0.0, 1.0)])
+    }
+    p.out.write_buffer(SCREENS, 0, quads.view_of())
+    (faces.len().to_u32(), views)
+}
+
+fn Painter.show_screens(mut p: Painter, count: u32) {
+    p.out.use_pipeline(SCREEN_PIPELINE)
+    p.out.vertices(0, SCREENS, 0)
+    for i in 0..count {
+        p.out.use_group(2, SCREEN_TARGETS + i * VIEW_IDS + 2)
+        p.out.draw(6, 1, 0, i)
+    }
+}

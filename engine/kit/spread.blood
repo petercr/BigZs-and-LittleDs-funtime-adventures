@@ -1,0 +1,185 @@
+/// Fire takes time to catch. A charge reaches the whole connected pool in one step.
+namespace kit
+
+const MOST_NODES: u64 = 256
+
+@derive(Copy, Eq, Show)
+pub enum NodeKind { Flammable, Water, Metal }
+
+@derive(Copy, Eq, Show)
+pub struct SpreadNode {
+    pub id: u32
+    pub kind: NodeKind
+    pub bounds: Solid
+    pub active: bool = true
+    pub fuel: f32
+    pub burning: bool = false
+    pub burnt_out: bool = false
+    pub charged: u32 = 0
+    pub heat: f32 = 0.0
+    priv pulse: u32 = 0
+    priv left: u32 = 0
+    priv warmth: u32 = 0
+}
+
+pub struct SpreadField {
+    pub gap: f32 = 0.25
+    pub ignite_time: f32 = 0.8
+    priv nodes: Vec<SpreadNode> = []
+}
+
+pub fn spread() -> SpreadField { SpreadField {} }
+
+pub fn SpreadField.add(mut s: SpreadField, kind: NodeKind, bounds: Solid, fuel: f32) -> Option<u32> {
+    let (a, b) = bounds.bounds()
+    if s.nodes.len() >= MOST_NODES || !a.is_finite() || !b.is_finite() { return .None }
+    let id = s.nodes.len().to_u32()
+    let left = if kind == .Flammable && fuel.is_finite() && fuel > 0.0 { std.num.max(1u32, steps_of(fuel)) } else { 0 }
+    s.nodes.push(SpreadNode { id, kind, bounds, fuel: left.to_f32() * STEP, left })
+    .Some(id)
+}
+
+pub fn SpreadField.get(s: SpreadField, id: u32) -> Option<SpreadNode> {
+    let i = id.to_u64()
+    if i >= s.nodes.len() || !s.nodes[i].active { return .None }
+    .Some(s.nodes[i])
+}
+
+/// Removed nodes keep their slots with active false, so an old id can never light a new fire.
+pub fn SpreadField.all(s: SpreadField) -> [SpreadNode] from { s } { s.nodes.view_of() }
+
+pub fn SpreadField.ignite(mut s: SpreadField, id: u32) -> bool {
+    let .Some(n) = s.get(id) else { return false }
+    if n.left == 0 { return false }
+    s.nodes[id.to_u64()].burning = true
+    true
+}
+
+pub fn SpreadField.extinguish(mut s: SpreadField, id: u32) -> bool {
+    let .Some(n) = s.get(id) else { return false }
+    if n.kind != .Flammable { return false }
+    s.nodes[id.to_u64()] = SpreadNode { burning: false, heat: 0.0, warmth: 0, ..n }
+    true
+}
+
+pub fn SpreadField.charge(mut s: SpreadField, id: u32, steps: u32) -> bool {
+    let .Some(n) = s.get(id) else { return false }
+    if n.kind == .Flammable || steps == 0 { return false }
+    s.nodes[id.to_u64()].pulse = std.num.max(n.pulse, steps)
+    true
+}
+
+pub fn SpreadField.remove(mut s: SpreadField, id: u32) -> bool {
+    let .Some(n) = s.get(id) else { return false }
+    s.nodes[id.to_u64()] = SpreadNode { id, kind: n.kind, bounds: n.bounds, active: false, fuel: 0.0 }
+    true
+}
+
+pub fn SpreadField.burning_at(s: SpreadField, place: Vec3) -> bool {
+    if place.is_finite() {
+        for n in s.nodes { if n.burning && n.bounds.holds(place) { return true } }
+    }
+    false
+}
+
+pub fn SpreadField.shocked_at(s: SpreadField, place: Vec3) -> bool {
+    if place.is_finite() {
+        for n in s.nodes { if n.charged > 0 && n.bounds.holds(place) { return true } }
+    }
+    false
+}
+
+// Give each side half the gap, so registering a ball before a block gives the same contacts.
+priv fn spread_bounds(s: Solid, d: f32) -> Solid {
+    let form: Form = match s.form {
+        .Ball { radius } => .Ball { radius: radius + d }
+        .Block { half } => .Block { half: half.plus(vec3(d, d, d)) }
+        .Capsule { radius, half } => .Capsule { radius: radius + d, half }
+        .Cylinder { radius, half } => .Cylinder { radius: radius + d, half: half + d }
+    }
+    Solid { form, ..s }
+}
+
+// Visit each conducting component once. All its members keep the longest charge.
+priv fn SpreadField.conduct(mut s: SpreadField, links: [Vec<u64>]) {
+    let seen: Vec<bool> = Vec.filled(s.nodes.len(), false)
+    let queue: Vec<u64> = []
+    for i in 0..s.nodes.len() {
+        if seen[i] || s.nodes[i].charged == 0 { continue }
+        queue.clear()
+        queue.push(i)
+        seen[i] = true
+        let most = 0u32
+        let head = 0u64
+        while head < queue.len() {
+            let k = queue[head]
+            head += 1
+            most = std.num.max(most, s.nodes[k].charged)
+            for j in links[k] {
+                if !seen[j] && s.nodes[j].kind != .Flammable {
+                    seen[j] = true
+                    queue.push(j)
+                }
+            }
+        }
+        for j in queue { s.nodes[j].charged = most }
+    }
+}
+
+/// Charge before step and ask where it is live afterwards. Burnt ids come once, in order.
+pub fn SpreadField.step(mut s: SpreadField) -> Vec<u32> {
+    s.gap = if s.gap.is_finite() { s.gap.clamp(0.0, 4.0) } else { 0.25 }
+    s.ignite_time = if s.ignite_time.is_finite() { s.ignite_time.clamp(0.05, 60.0) } else { 0.8 }
+    let count = s.nodes.len()
+    let near: Vec<Solid> = [spread_bounds(n.bounds, s.gap * 0.5) for n in s.nodes]
+    // Most pairs are far apart. Save the exact test for boxes that meet.
+    let boxes = [n.bounds() for n in near]
+    let links: Vec<Vec<u64>> = [[] for _ in 0..count]
+    let wet: Vec<bool> = Vec.filled(count, false)
+    for i in 0..count {
+        if !s.nodes[i].active { continue }
+        if s.nodes[i].charged > 0 { s.nodes[i].charged -= 1 }
+        s.nodes[i].charged = std.num.max(s.nodes[i].charged, s.nodes[i].pulse)
+        s.nodes[i].pulse = 0
+        for j in i + 1..count {
+            if !s.nodes[j].active { continue }
+            let ((a, b), (c, d)) = (boxes[i], boxes[j])
+            if a.x > d.x || c.x > b.x || a.z > d.z || c.z > b.z || a.y > d.y || c.y > b.y { continue }
+            if !near[i].touches(near[j]) { continue }
+            links[i].push(j)
+            links[j].push(i)
+            if s.nodes[i].kind == .Water { wet[j] = true }
+            if s.nodes[j].kind == .Water { wet[i] = true }
+        }
+    }
+    s.conduct(links)
+    // A newly lit neighbour must wait for the next step to pass on its fire.
+    let lit: Vec<bool> = [s.nodes[i].burning && !wet[i] for i in 0..count]
+    let burnt: Vec<u32> = []
+    let threshold = steps_of(s.ignite_time) * 2
+    for i in 0..count {
+        let n = s.nodes[i]
+        if n.left == 0 { continue }
+        if wet[i] {
+            let _ = s.extinguish(n.id)
+        } else if lit[i] {
+            n.left -= 1
+            n.fuel = n.left.to_f32() * STEP
+            if n.left == 0 {
+                n.burning = false
+                n.burnt_out = true
+                burnt.push(n.id)
+            }
+            s.nodes[i] = n
+        } else {
+            let hot = false
+            for j in links[i] { if lit[j] { hot = true ; break } }
+            // Half steps let a cold node cool at half the heating rate without drift.
+            if hot { n.warmth += 2 } else if n.warmth > 0 { n.warmth -= 1 }
+            if n.warmth >= threshold { n.burning = true ; n.warmth = threshold }
+            n.heat = n.warmth.to_f32() * (STEP * 0.5)
+            s.nodes[i] = n
+        }
+    }
+    burnt
+}

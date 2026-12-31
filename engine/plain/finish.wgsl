@@ -1,5 +1,5 @@
 // Light becomes colours of the screen: glow, exposure, tone curve. How bright a pixel looks goes into alpha, for
-// edges.wgsl. Behind frame.wgsl and tone.wgsl. After a change: node kit/plain/make-shader.mjs
+// edges.wgsl. Behind frame.wgsl and tone.wgsl. `// filter:` marks where filter.blood puts its part in for a game that asks for it. After a change: node kit/plain/make-shader.mjs
 
 @group(1) @binding(0) var light: texture_2d<f32>;
 @group(1) @binding(1) var glow: texture_2d<f32>;
@@ -19,12 +19,15 @@ struct Spot {
 fn on_screen(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c < vec3f(0.0031308)); }
 
 @fragment fn fs(p: Spot) -> @location(0) vec4f {
+  var uv = p.uv;
+  // filter: drops
   // part: glow composite => let around = vec3f(0.0);
-  let around = textureSampleLevel(glow, smooth_, p.uv, 0.0).rgb * frame.tone.y;
+  let around = textureSampleLevel(glow, smooth_, uv, 0.0).rgb * frame.tone.y;
   // end: glow composite
   // a little darker towards the corners, so that the eye stays in the middle
   let off = p.uv - 0.5;
-  let gain = frame.tone.x * (1.0 - 0.45 * dot(off, off));
+  var gain = frame.tone.x * (1.0 - 0.45 * dot(off, off));
+  // filter: night
   // the light may be worked out larger than the screen. Each look goes through the tone curve before they are averaged:
   // a lamp's edge would stay jagged otherwise, because it is so much brighter than what is beside it
   let pixel = fwidth(p.uv);
@@ -32,16 +35,19 @@ fn on_screen(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1.0 / 2.4))
   var c = vec3f(0.0);
   if (pixel.x * frame.size.x <= 1.1) {
     // All four samples coincide. Restore contrast later using the edge pass's neighbours.
-    let light_here = textureSampleLevel(light, smooth_, p.uv, 0.0).rgb;
+    let light_here = textureSampleLevel(light, smooth_, uv, 0.0).rgb;
     c = 4.0 * toned(clamp((light_here + around) * gain, vec3f(0.0), vec3f(60000.0)), frame.up.w);
   } else {
     for (var y = -1.0; y < 2.0; y += 2.0) {
       for (var x = -1.0; x < 2.0; x += 2.0) {
-        c += toned(clamp((textureSampleLevel(light, smooth_, p.uv + apart * vec2f(x, y), 0.0).rgb + around) * gain, vec3f(0.0), vec3f(60000.0)), frame.up.w);
+        c += toned(clamp((textureSampleLevel(light, smooth_, uv + apart * vec2f(x, y), 0.0).rgb + around) * gain, vec3f(0.0), vec3f(60000.0)), frame.up.w);
       }
     }
   }
-  let s = on_screen(clamp(c * 0.25, vec3f(0.0), vec3f(1.0)));
+  var rgb = c * 0.25;
+  // filter: light in the drops
+  // filter: colours
+  let s = on_screen(clamp(rgb, vec3f(0.0), vec3f(1.0)));
   // half a step of the screen's 256, in a fixed pattern, or wide skies show bands
   let at = vec2u(p.at.xy);
   let grain = f32(((at.x * 7u + at.y * 11u + (at.x ^ at.y) * 5u) & 15u)) / 16.0 - 0.47;

@@ -3,6 +3,8 @@
 
 // How a corner moves stands in its uv.y, below this number, 23 bits: 7 bend, 6 loose, 6 cluster, 4 flutter (wind_mark in models.blood).
 const WIND_MARK = -4096.0;
+// What has pictures needs uv.y for them. Its mark stands where the red of its own light would be, which is never below 0 (leaf_shine in season.blood).
+fn mark_of(down: f32, red: f32) -> f32 { return select(down, red, red <= WIND_MARK); }
 
 // The last number of a thing: its look, 0 to 31, below; 32 when unshaded, 64 when it opens; from 128 on how far the wind takes it, in
 // millimetres (thing_bytes in plain.blood).

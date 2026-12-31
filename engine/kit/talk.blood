@@ -1,0 +1,318 @@
+/// A person who talks. The game decides what happens and has a written line for it; a voice outside the game may say it in other words.
+/// Without one, or when it is late, the written line is said. kit/README.md, "People who talk", shows a whole one.
+///
+///     // in the game: `baker: kit.Talk`, and in `start`: `baker: kit.talk("baker")`
+///     // in `step`
+///     if i.pressed(ASK) { g.baker.ask("bread", "Is there any bread left?", "One loaf. It is yesterday's.") }
+///     g.baker.step()
+///     if g.baker.says() is .Some(line) { g.shown = line }
+///     // in `impl kit.Game for Play`
+///     fn told(mut g: Self, text: str) { g.baker.told(text) }
+///     fn asks(g: Self) -> str { g.baker.question() }
+///
+/// And a line to type into, where somebody is there to answer it:
+///
+///     // in `step`, before `g.baker.step()`
+///     if g.baker.typed() is .Some(words) { g.baker.ask_free("talk", words, "Say that again?") }
+///     // in the words of the picture
+///     if g.baker.hears() { p.words.field(.Bottom, 0.0, 4.0, 90.0, 5.0, g.baker, "Ask the baker anything") }
+///
+/// No rule may hang on the words that come back: they are only how it is said.
+///
+/// Somebody one goes up to and leaves again, by `Focus` and seen by `orc sense`:
+///
+///     g.baker.sensed("the baker", BAKER, USE, .Some(LEAVE))      // in the game's list of things: talk, or leave
+///     .Does(d) => if d.verb == "talk" { g.baker.meet() }        // what the key of `focus.deed` does
+///     if i.pressed(LEAVE) { g.baker.end() }                      // also while one looks elsewhere
+///     if g.baker.ends_beyond(g.hero.at.far_from(BAKER), 3.0) { .. }     // who walks off has ended it
+namespace kit
+
+/// Steps before anybody answers, however quick the voice was: 0.7 s.
+priv const BREATH: u32 = 42
+/// Steps after which the written line comes, whatever is still under way: 9 s.
+priv const PATIENCE: u32 = 540
+/// Steps that a letter of a line takes to be said: 15 letters a second.
+priv const LETTER: u32 = 4
+/// Letters that the player may say, and that a line may have.
+priv const MOST_SAID: u64 = 200
+priv const MOST_LINE: u64 = 600
+priv const MOST_KNOWN: u64 = 8
+
+@derive(Eq, Show)
+pub struct Talk {
+    priv who: str
+    /// The number of the last question, so that a late answer to an older one is known as such.
+    priv id: u32 = 0
+    priv moment: str = ""
+    priv said: str = ""
+    priv written: str = ""
+    /// What the voice said to it. Empty: it has nothing to say.
+    priv came: Option<str> = .None
+    priv waits: bool = false
+    priv since: u32 = 0
+    /// Whether the line came in this step.
+    priv fresh: bool = false
+    priv line: str = ""
+    priv voiced: bool = false
+    priv known: Vec<str> = []
+    priv wrong: str = ""
+    /// Whether the player stands before them and talks, from `meet` to `end`.
+    priv open: bool = false
+    /// Steps that the last line still takes to be said. Only counted in such a talk.
+    priv sounds: u32 = 0
+    /// Whether the last question was typed: then the written line only says that no answer came.
+    priv free: bool = false
+    priv lost: bool = false
+    /// Whether somebody is there who can answer what is typed, and whether the player is typing just now. Said anew before each step, so never kept.
+    priv ears: bool = false
+    priv writes: bool = false
+    /// What came from the line in this step.
+    priv heard: Option<str> = .None
+    priv gone: bool = false
+}
+
+/// `who` is the name of the person's card: letters, digits, `_` and `.`.
+pub fn talk(who: str) -> Talk {
+    let t = Talk { who: who.clone() }
+    t.name(who)
+    t
+}
+/// Only the first thing that is wrong is told.
+priv fn Talk.refuse(mut t: Talk, why: str) { if t.wrong.is_empty() { t.wrong = why.clone() } }
+priv fn Talk.name(mut t: Talk, name: str) {
+    if !is_field(name) { t.refuse("The name of a person who talks, of a moment and of what somebody remembers has letters, digits, _ and . only, 1 to 64 of them, and \"${tidy(name)}\" has something else.") }
+}
+/// As much of it as a player may say.
+priv fn short(text: str) -> str {
+    let words = ""
+    let n: u64 = 0
+    for c in tidy(text).chars() { if n < MOST_SAID { std.text.push_scalar(mut words, c) } ; n += 1 }
+    words
+}
+priv fn tidy(text: str) -> str {
+    let out = ""
+    for c in text.chars() { std.text.push_scalar(mut out, if is_odd_sign(c) { 32 } else { c }) }
+    std.text.trim(out)
+}
+
+/// The player says `said`, and the game knows what follows: `moment` is its name on the person's card, `line` what the person answers
+/// if no voice says it in other words. At most 200 and 600 letters. Asked again while an answer is awaited, only the new question counts.
+pub fn Talk.ask(mut t: Talk, moment: str, said: str, line: str) { t.begin(moment, said, line, false) }
+/// The player typed `words`. `moment` is a free one on the person's card, and `again` is what the person says when no answer comes, such as
+/// "Say that again?": never something that could pass for an answer.
+pub fn Talk.ask_free(mut t: Talk, moment: str, words: str, again: str) { if !tidy(words).is_empty() { t.begin(moment, words, again, true) } }
+priv fn Talk.begin(mut t: Talk, moment: str, said: str, line: str, free: bool) {
+    t.name(moment)
+    let written = tidy(line)
+    if written.is_empty() { t.refuse("${t.who}.ask(\"$moment\", ..) has no written line. It is what everybody hears who plays without a voice, so it can't be left out.") }
+    if written.char_count() > MOST_LINE { t.refuse("The written line of ${t.who}.ask(\"$moment\", ..) has ${written.char_count()} letters, and $MOST_LINE is the most.") }
+    t.id += 1
+    t.moment = moment.clone()
+    t.said = short(said)
+    t.free = free
+    t.lost = false
+    t.written = written
+    t.came = .None
+    t.waits = true
+    t.since = 0
+    t.fresh = false
+    t.sounds = 0
+}
+/// Once in every step, after `ask`.
+pub fn Talk.step(mut t: Talk) {
+    t.fresh = false
+    if t.sounds > 0 { t.sounds -= 1 }
+    if !t.waits { return }
+    t.since += 1
+    if t.since < BREATH || (t.came.is_none() && t.since < PATIENCE) { return }
+    let words = (t.came ?? "").clone()
+    t.voiced = !words.is_empty()
+    t.lost = t.free && !t.voiced
+    t.line = if t.voiced { words } else { t.written.clone() }
+    t.came = .None
+    t.waits = false
+    t.fresh = true
+    if t.open { t.sounds = std.num.max(t.line.char_count().to_u32() * LETTER, 60) }
+}
+/// The answer, in the one step in which it comes.
+pub fn Talk.says(t: Talk) -> Option<str> { if t.fresh { .Some(t.line.clone()) } else { .None } }
+/// The last answer, as long as there is no newer one: for a line that stays on the screen.
+pub fn Talk.line(t: Talk) -> str { t.line.clone() }
+/// Whether an answer is awaited: let the person do something meanwhile.
+pub fn Talk.waiting(t: Talk) -> bool { t.waits }
+/// Whether the last line came from a voice and isn't your own. For looking and for tests: no rule may hang on it.
+pub fn Talk.voiced(t: Talk) -> bool { t.voiced }
+/// The player begins to talk with them, and they listen from now on. One at a time: leave the verbs of all others out meanwhile, not the things.
+pub fn Talk.meet(mut t: Talk) { t.open = true }
+/// The talk is over. A question that has no answer yet was never asked, and a late answer to it is passed over.
+pub fn Talk.end(mut t: Talk) {
+    t.open = false
+    t.waits = false
+    t.came = .None
+    t.sounds = 0
+    t.fresh = false
+    t.heard = .None
+}
+/// Whether the player is in a talk with them.
+pub fn Talk.is_open(t: Talk) -> bool { t.open }
+/// Whether the last line is still being said, by its length. For a mouth and a hint, in a talk that has begun.
+pub fn Talk.speaking(t: Talk) -> bool { t.fresh || t.sounds > 0 }
+/// Ends it when the player is further away than `most`, and is true in that one step. Once in every step.
+pub fn Talk.ends_beyond(mut t: Talk, far: f32, most: f32) -> bool {
+    if !t.open || far <= most { return false }
+    t.end()
+    true
+}
+/// What they are to the player, for `Focus` and `orc sense`: "silent", in a talk "listening", "thinking" before an answer, "speaking". `at` is where
+/// they stand. `leave` is the action that ends a talk; without it nothing can be done with them during one.
+pub fn Talk.sensed(t: Talk, name: str, at: Vec3, action: u32, leave: Option<u32> = .None, high: f32 = 1.7) -> Sensed {
+    let s = sensed(name, at, high).broad(0.5).is_now(if t.speaking() { "speaking" } else if t.waits { "thinking" } else if t.open { "listening" } else { "silent" })
+    if !t.open { return if t.waits { s.cannot("talk", action, 1.6, "an answer") } else { s.can("talk", action, 1.6) } }
+    if leave is .Some(a) { s.can("leave", a, 100.0) } else { s }
+}
+/// Whether the last question was typed and no answer came: the line is the one you gave for that. Show it differently if you like.
+pub fn Talk.lost(t: Talk) -> bool { t.lost }
+
+/// Whether somebody is there who can answer what a player types. Not in a published game, and no more when the day's limit is reached: then
+/// your ready questions are all there is.
+pub fn Talk.hears(t: Talk) -> bool { t.ears }
+/// What the player typed, in the one step in which it comes, and never while this person still thinks. Hand it to `ask_free` as it is.
+pub fn Talk.typed(t: Talk) -> Option<str> { t.heard.clone() }
+/// Whether the player is typing just now. On a phone half the screen is a keyboard then: leave out what isn't needed.
+pub fn Talk.typing(t: Talk) -> bool { t.writes }
+/// Whether the player left the line in this step, with Escape or the cross beside it. A typed question under way is let go by itself; a ready one goes on,
+/// for what follows from it has been decided.
+pub fn Talk.left(t: Talk) -> bool { t.gone }
+/// Its name, for the line on the screen.
+fn Talk.called(t: Talk) -> str { t.who.clone() }
+
+/// Something that this person remembers from now on, by its name on their card: `g.baker.remember("paid_twice")`. Eight at most.
+pub fn Talk.remember(mut t: Talk, what: str) {
+    t.name(what)
+    if t.known.contains(what) { return }
+    if t.known.len() >= MOST_KNOWN { t.refuse("${t.who} can remember $MOST_KNOWN things, and \"$what\" is one more. Let go of one with `forget`.") ; return }
+    t.known.push(what.clone())
+}
+pub fn Talk.forget(mut t: Talk, what: str) { t.known.retain { k => k != what } }
+
+/// Words from outside, handed on from the game's own `told`. What is late, or meant for somebody else, is passed over.
+pub fn Talk.told(mut t: Talk, text: str) {
+    if text.starts_with("hears ") {
+        // it comes before anything else of this step, so what the step before was told is over
+        t.ears = text == "hears on" || text == "hears typing"
+        t.writes = text == "hears typing"
+        t.heard = .None
+        t.gone = false
+        return
+    }
+    let parts = std.text.splitn(text, " ", 4)
+    if parts.len() >= 2 && parts[1] == t.who && parts[0] == "left" {
+        t.gone = true
+        t.heard = .None
+        if t.waits && t.free { t.waits = false ; t.came = .None }
+        return
+    }
+    if parts.len() >= 3 && parts[1] == t.who && parts[0] == "typed" {
+        let words = short(std.text.splitn(text, " ", 3)[2])
+        if t.ears && !t.waits && !words.is_empty() { t.heard = .Some(words) }
+        return
+    }
+    if parts.len() < 3 || parts[0] != "answer" || parts[1] != t.who || parts[2] != "${t.id}" || !t.waits || t.came.is_some() { return }
+    let words = if parts.len() > 3 { tidy(parts[3]) } else { "" }
+    // one that never ends is of no use, and half a sentence neither
+    t.came = .Some(if words.char_count() > MOST_LINE { "" } else { words })
+}
+/// What this person wants from outside, for the game's own `asks`. With several people put them one behind the other: `"${g.baker.question()}${g.smith.question()}"`.
+pub fn Talk.question(t: Talk) -> str {
+    if !t.wrong.is_empty() { return "wrong ${t.wrong}\n" }
+    if !t.waits || t.came.is_some() { return "" }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("who", t.who)
+    w.field_u64("id", t.id.to_u64())
+    w.field_str("moment", t.moment)
+    w.field_str("said", t.said)
+    w.field_str("line", t.written)
+    w.key("knows")
+    w.begin_array()
+    for k in t.known { w.str(k) }
+    w.end_array()
+    if t.free { w.key("free") ; w.bool(true) }
+    w.end_object()
+    "${w.finish()}\n"
+}
+
+/// All of it, also a question under way: `g.baker.save("baker", mut s)`. `prefix` has the signs of a save's field, 52 at most.
+pub fn Talk.save(t: Talk, prefix: str, mut out: Save) {
+    // Save refuses a field without a name and tells it
+    if prefix.is_empty() || prefix.len() > 52 { out.flag("", false) ; return }
+    out.count("$prefix.id", t.id.to_i64())
+    out.flag("$prefix.waits", t.waits)
+    out.count("$prefix.since", t.since.to_i64())
+    out.text("$prefix.moment", t.moment)
+    out.text("$prefix.said", t.said)
+    out.text("$prefix.written", t.written)
+    if t.came is .Some(words) { out.text("$prefix.came", words) }
+    out.text("$prefix.line", t.line)
+    out.flag("$prefix.voiced", t.voiced)
+    out.flag("$prefix.free", t.free)
+    out.flag("$prefix.lost", t.lost)
+    let known = ""
+    for k in t.known { if !known.is_empty() { known.push(" ") } ; known.push(k) }
+    out.text("$prefix.knows", known)
+    // only there in a talk that has begun, so that the save of a game that knows no beginning stays as it was
+    if t.open { out.count("$prefix.sounds", t.sounds.to_i64()) }
+}
+/// The same back. What isn't whole changes nothing: the person begins as in `start`. A question that was under way is asked again.
+pub fn Talk.load(mut t: Talk, prefix: str, saved: Saved) {
+    let .Some(id) = saved.count("$prefix.id", 0, 1000000000) else { return }
+    let .Some(waits) = saved.flag("$prefix.waits") else { return }
+    let .Some(since) = saved.count("$prefix.since", 0, PATIENCE.to_i64()) else { return }
+    let .Some(moment) = saved.text("$prefix.moment", 64) else { return }
+    let .Some(said) = saved.text("$prefix.said", MOST_SAID) else { return }
+    let .Some(written) = saved.text("$prefix.written", MOST_LINE) else { return }
+    let .Some(line) = saved.text("$prefix.line", MOST_LINE) else { return }
+    let .Some(voiced) = saved.flag("$prefix.voiced") else { return }
+    let .Some(names) = saved.text("$prefix.knows", 64 * MOST_KNOWN + MOST_KNOWN) else { return }
+    let came: Option<str> = .None
+    if waits {
+        if id == 0 || !is_field(moment) || tidy(written).is_empty() { return }
+        // there and broken isn't the same as not there
+        if saved.fields.get_cloned("$prefix.came").is_some() {
+            let .Some(words) = saved.text("$prefix.came", MOST_LINE) else { return }
+            came = .Some(tidy(words))
+        }
+    }
+    // a save from before there was a line to type into has neither
+    let free = saved.flag("$prefix.free") ?? false
+    let lost = saved.flag("$prefix.lost") ?? false
+    for name in ["free", "lost"] { if saved.fields.get_cloned("$prefix.$name").is_some() && saved.flag("$prefix.$name").is_none() { return } }
+    let known: Vec<str> = []
+    if !names.is_empty() {
+        for k in names.split(" ") {
+            if !is_field(k) || known.contains(k) || known.len() >= MOST_KNOWN { return }
+            known.push(k.clone())
+        }
+    }
+    let open = saved.fields.get_cloned("$prefix.sounds").is_some()
+    let sounds: i64 = 0
+    if open {
+        let .Some(n) = saved.count("$prefix.sounds", 0, (MOST_LINE * LETTER.to_u64()).to_i64()) else { return }
+        sounds = n
+    }
+    t.open = open
+    t.sounds = sounds.to_u32()
+    t.id = id.to_u32()
+    t.waits = waits
+    t.since = since.to_u32()
+    t.moment = move moment
+    t.said = tidy(said)
+    t.written = tidy(written)
+    t.came = move came
+    t.line = tidy(line)
+    t.voiced = voiced
+    t.known = move known
+    t.free = free
+    t.lost = lost
+    t.fresh = false
+}

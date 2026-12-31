@@ -72,6 +72,8 @@ pub struct Words {
     priv odd: bool = false
     /// Whether an icon had a path that isn't allowed and was left out; `Picture.mend` tells of it.
     priv bad_icon: bool = false
+    /// Whether a place to tap was for something that is no action; `Picture.mend` tells of it.
+    priv bad_tap: bool = false
     /// Whether an image had a file name that isn't allowed and was left out; `Picture.mend` tells of it.
     priv bad_image: bool = false
     /// The game writes with a font of its own, so the measures below don't hold. It is set once and stays.
@@ -83,9 +85,11 @@ pub fn Words.new() -> Words { Words { lines: "" } }
 pub fn Words.is_odd(w: Words) -> bool { w.odd }
 /// Whether an icon had a path that isn't allowed.
 pub fn Words.has_bad_icon(w: Words) -> bool { w.bad_icon }
+/// Whether a place to tap was for something that is no action.
+pub fn Words.has_bad_tap(w: Words) -> bool { w.bad_tap }
 /// Whether an image had a file name that isn't allowed.
 pub fn Words.has_bad_image(w: Words) -> bool { w.bad_image }
-pub fn Words.clear(mut w: Words) { w.lines = "" ; w.odd = false ; w.bad_icon = false ; w.bad_image = false }
+pub fn Words.clear(mut w: Words) { w.lines = "" ; w.odd = false ; w.bad_icon = false ; w.bad_image = false ; w.bad_tap = false }
 pub fn Words.lines(w: Words) -> view str from { w } { w.lines }
 
 /// Numbers for the host: at most three decimals, and 0 for what is none.
@@ -166,8 +170,34 @@ pub fn Words.text(mut w: Words, corner: Corner, x: f32, y: f32, size: f32, color
     for v in [x, y, long(size)] { w.put(v) }
     w.lines.push(" ")
     w.lines.push(color.hex())
+    w.say(text)
+}
+/// A line to type into, for a person who talks: `p.words.field(.Bottom, 0.0, 4.0, 90.0, 5.0, g.runa, "Ask Runa anything")`. It is `size * 2` high, at least as
+/// high as a finger needs, with letters of `size` and a cross at its end that leaves it. Nothing is there while nobody could answer, so ask
+/// `g.runa.hears()` when something else should take its place. One on the screen at a time: the first counts.
+pub fn Words.field(mut w: Words, corner: Corner, x: f32, y: f32, wide: f32, size: f32, who: Talk, hint: str) {
+    if !who.hears() || !is_field(who.called()) { return }
+    w.lines.push("field ")
+    w.lines.push(corner_name(corner))
+    for v in [x, y, long(wide), long(size)] { w.put(v) }
     w.lines.push(" ")
-    for c in text.chars() { std.text.push_scalar(mut w.lines, if c < 32 { 32 } else { c }) }
+    w.lines.push(who.called())
+    w.say(hint)
+}
+/// Makes a place on the screen a button for one of the game's actions, for a mouse and for a finger: `p.words.tap(.Bottom, 0.0, 4.0, 90.0, 6.5, ASK, "Ask for bread")`.
+/// It shows nothing: draw a box or a text there. `says` is for those who have the screen read to them. In `step` it is `i.pressed(ASK)`, as with the key.
+pub fn Words.tap(mut w: Words, corner: Corner, x: f32, y: f32, wide: f32, high: f32, action: u32, says: str) {
+    if action >= 32 { w.bad_tap = true ; return }
+    w.lines.push("tap ")
+    w.lines.push(corner_name(corner))
+    for v in [x, y, long(wide), long(high)] { w.put(v) }
+    w.lines.push(" $action")
+    w.say(says)
+}
+/// The rest of a line. Two signs besides the usual ones end a line for a browser, and text that is pasted from elsewhere has them now and then.
+priv fn Words.say(mut w: Words, text: str) {
+    w.lines.push(" ")
+    for c in text.chars() { std.text.push_scalar(mut w.lines, if c < 32 || c == 0x2028 || c == 0x2029 { 32 } else { c }) }
     w.lines.push("\n")
 }
 /// How wide a text of this size comes out, in the same hundredths, so that a box can be made to fit:
@@ -193,6 +223,59 @@ pub fn Words.width(w: Words, size: f32, text: str) -> Option<f32> {
     }
     // the page sets large words closer: `.title` in cli/web/index.html, from size 7 on
     .Some(size * (if size >= 7.0 { sum - 20.0 * many } else { sum }) / 1000.0)
+}
+priv fn Words.measure_or_guess(w: Words, size: f32, text: str) -> f32 {
+    if w.width(size, text) is .Some(wide) { return wide }
+    let count = 0.0f32
+    for c in text.chars() { if c != 0xAD { count += 1.0 } }
+    size * 0.62 * count
+}
+
+/// Break at spaces and keep empty lines. A single letter may need more than the whole width.
+pub fn Words.wrap(w: Words, size: f32, max_wide: f32, text: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    if text.is_empty() || !(size > 0.0 && size.is_finite() && max_wide > 0.0 && max_wide.is_finite()) { return lines }
+    let clean = text.replace("\r\n", "\n")
+    for part in clean.split("\n") {
+        let line: str = ""
+        for word in part.split(" ") {
+            if word.is_empty() { continue }
+            let next = line.clone()
+            if !next.is_empty() { next.push(" ") }
+            next.push(word)
+            if w.measure_or_guess(size, next) <= max_wide { line = next ; continue }
+            if !line.is_empty() { lines.push(line) ; line = "" }
+            if w.measure_or_guess(size, word) <= max_wide { line = word.clone() ; continue }
+            for c in word.chars() {
+                let chunk = line.clone()
+                std.text.push_scalar(mut chunk, c)
+                if !line.is_empty() && w.measure_or_guess(size, chunk) > max_wide {
+                    lines.push(line)
+                    line = ""
+                    std.text.push_scalar(mut line, c)
+                } else { line = chunk }
+            }
+        }
+        lines.push(line)
+    }
+    lines
+}
+
+/// Draw one page and return the number of lines on all pages together.
+pub fn Words.paragraph(mut w: Words, corner: Corner, x: f32, y: f32, max_wide: f32, size: f32, color: Color, text: str, first_line: u64 = 0, max_lines: u64 = 100) -> u64 {
+    if !(x.is_finite() && y.is_finite() && size.is_finite() && max_wide.is_finite()) { w.odd = true ; return 0 }
+    let lines = w.wrap(size, max_wide, text)
+    let total = lines.len()
+    if first_line >= total { return total }
+    let shown = std.num.min(max_lines, total - first_line)
+    let bottom = corner == .BottomLeft || corner == .Bottom || corner == .BottomRight
+    for k in 0..shown {
+        let line = lines[first_line + k]
+        if line.is_empty() { continue }
+        let row = if bottom { shown - 1 - k } else { k }
+        w.text(corner, x, y + row.to_f32() * (size * 1.35), size, color, line)
+    }
+    total
 }
 /// A letter's width in thousandths of the size, with the space the page leaves behind it.
 priv fn letter_wide(c: u32) -> f32 {
@@ -238,13 +321,7 @@ pub fn Words.key(mut w: Words, corner: Corner, x: f32, y: f32, size: f32, name: 
     if !(x.is_finite() && y.is_finite() && size.is_finite()) { w.odd = true }
     let s = if size.is_finite() { long(size).min(10000.0) } else { 0.0 }
     let high = s * 1.45
-    let tw = if w.width(s, name) is .Some(measured) {
-        measured
-    } else {
-        let chars = 0.0f32
-        for c in name.chars() { if c != 0xAD { chars += 1.0 } }
-        s * 0.62 * chars
-    }
+    let tw = w.measure_or_guess(s, name)
     let wide = (tw + s * 0.8).max(high)
     let round = s * 0.28
     w.box(corner, x, y, wide, high, round, rgb(0x181D26).faded(0.82))

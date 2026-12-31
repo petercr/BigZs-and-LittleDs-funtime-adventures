@@ -1,0 +1,31 @@
+/// A wall takes away some of a sound and most of its high notes.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct Heard {
+    priv source: Vec3
+    priv loud: f32
+    priv below: f32
+}
+
+/// How the sound at source reaches the ear. Where a wall blocks the straight path,
+/// a nearby door lets some through. Give the share open, from 0 to 1.
+pub fn heard(ear: Vec3, source: Vec3, solids: [Solid], open: f32 = 0.0) -> Heard {
+    // Leave bad numbers for Sound to report along with the name of the sound.
+    if !ear.is_finite() || !open.is_finite() {
+        return Heard { source, loud: std.f32.NAN, below: 0.0 }
+    }
+    if can_see(ear, source, solids) { return Heard { source, loud: 1.0, below: 0.0 } }
+    let part = open.clamp(0.0, 1.0)
+    Heard { source, loud: 0.3 + 0.3 * part, below: 700.0 + 1900.0 * part }
+}
+
+/// Set the place, leaving distance and side to the listener. Never open a filter further.
+pub fn Heard.from(h: Heard, how: How) -> How {
+    if !whole(how.loud) || !whole(how.below) { return how }
+    let below = how.below
+    if h.below > 0.0 && (below <= 0.0 || below > h.below) { below = h.below }
+    // Sound limits the original level to one. A louder motor cannot undo the wall.
+    let loud = if h.below > 0.0 { how.loud.clamp(0.0, 1.0) } else { how.loud }
+    How { at: .Some(h.source), loud: loud * h.loud, below, ..how }
+}

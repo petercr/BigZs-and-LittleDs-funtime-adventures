@@ -30,6 +30,8 @@ pub struct Ways {
     /// How far from the goal the ways are counted, metres on foot. Who is further away gets none.
     pub reach: f32 = 40.0
     priv solids: Vec<Solid>
+    priv alive: Vec<bool> = []
+    priv dead_spots: u64 = 0
     priv radius: f32
     priv cell: f32
     priv from_x: f32
@@ -54,26 +56,28 @@ priv const MOST_WAY_FIELDS: u32 = 256
 /// Heights one above the other in one cell: floors, bridges, roofs.
 priv const MOST_FLOORS: u64 = 4
 /// So much room over the ground whoever walks needs, metres.
-priv const TALL: f32 = 1.6
+const TALL: f32 = 1.6
 priv const BESIDE: [(i32, i32); 8] = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)]
 /// For a slanting step: the two straight ones beside it.
 priv const CORNERS: [(u64, u64); 4] = [(0, 2), (1, 2), (0, 3), (1, 3)]
 
-/// The ways through these solids for somebody of this radius. Lay them anew when a door opens or a wall falls: `g.ways = kit.ways(level, 0.4)`.
+/// The ways through these solids for somebody of this radius. Use replace_solid, remove_solid or add_solid for occasional changes inside the map.
 /// Solids that move belong into a list of their own, or they stand in the way for ever where they stand now.
 pub fn ways(solids: [Solid], radius: f32) -> Ways {
     let radius = if radius > 0.05 { radius.min(4.0) } else { 0.05 }
     let cell = (radius * 1.25).clamp(0.25, 0.5)
     let (lo, hi) = (vec3(1.0e9, 0.0, 1.0e9), vec3(-1.0e9, 0.0, -1.0e9))
     let all: Vec<Solid> = []
+    let valid = false
     for s in solids {
+        all.push(s)
         let (a, b) = s.bounds()
         if !a.is_finite() || !b.is_finite() { continue }
-        all.push(s)
+        valid = true
         lo = vec3(lo.x.min(a.x), 0.0, lo.z.min(a.z))
         hi = vec3(hi.x.max(b.x), 0.0, hi.z.max(b.z))
     }
-    if all.is_empty() { return Ways { solids: all, radius, cell, from_x: 0.0, from_z: 0.0, across: 0, deep: 0, fields: [] } }
+    if !valid { return Ways { solids: all, radius, cell, from_x: 0.0, from_z: 0.0, across: 0, deep: 0, fields: [] } }
     let wide = cell * SIDE.to_f32()
     let (across, deep) = (fields_in(hi.x - lo.x, wide), fields_in(hi.z - lo.z, wide))
     // of a world that is too large the middle counts
@@ -82,6 +86,7 @@ pub fn ways(solids: [Solid], radius: f32) -> Ways {
     let more = radius + cell + 0.5
     for k in 0..all.len() {
         let (a, b) = all[k].bounds()
+        if !a.is_finite() || !b.is_finite() { continue }
         if b.x + more < from_x || b.z + more < from_z { continue }
         let (x1, x2) = (field_at(a.x - more - from_x, wide), field_at(b.x + more - from_x, wide))
         let (z1, z2) = (field_at(a.z - more - from_z, wide), field_at(b.z + more - from_z, wide))
@@ -91,6 +96,112 @@ pub fn ways(solids: [Solid], radius: f32) -> Ways {
 }
 priv fn fields_in(metres: f32, wide: f32) -> u32 { (metres / wide).ceil().clamp(1.0, MOST_WAY_FIELDS.to_f32()).to_u32() }
 priv fn field_at(metres: f32, wide: f32) -> u32 { (metres / wide).floor().clamp(0.0, 1.0e6).to_u32() }
+
+/// Invalidate the seam on the other side too. Even a cached missing link may now lead somewhere.
+priv fn Ways.unjoin(mut w: Ways, x: i32, z: i32) {
+    let (a, b) = w.spots_in(x, z)
+    // beside checks the first entry and computes all eight links together.
+    for i in a..b { w.spots[i.to_u64()].to[0] = UNSEEN }
+}
+
+priv fn Ways.release(mut w: Ways, x: u32, z: u32) {
+    let f = (z * w.across + x).to_u64()
+    if !w.fields[f].laid { return }
+    let side = SIDE.to_i32()
+    let (left, top) = ((x * SIDE).to_i32(), (z * SIDE).to_i32())
+    for i in -1i32..=side {
+        w.unjoin(left + i, top - 1)
+        w.unjoin(left + i, top + side)
+    }
+    for i in 0..side {
+        w.unjoin(left - 1, top + i)
+        w.unjoin(left + side, top + i)
+    }
+    let end = w.fields[f].first[(SIDE * SIDE).to_u64()]
+    w.dead_spots += (end - w.fields[f].first[0]).to_u64()
+    w.fields[f].laid = false
+    w.fields[f].first.clear()
+}
+
+/// Visit only the fields under this solid, with an extra cell for links across the seam.
+priv fn Ways.change_fields(mut w: Ways, index: u64, add: bool) {
+    let (a, b) = w.solids[index].bounds()
+    let wide = w.cell * SIDE.to_f32()
+    let more = w.radius + w.cell + 0.5
+    let margin = w.radius + 2.0 * w.cell + 0.5
+    if b.x + margin < w.from_x || b.z + margin < w.from_z { return }
+    let x1 = field_at(a.x - margin - w.from_x, wide)
+    let z1 = field_at(a.z - margin - w.from_z, wide)
+    let x2 = std.num.min(w.across, field_at(b.x + margin - w.from_x, wide) + 1)
+    let z2 = std.num.min(w.deep, field_at(b.z + margin - w.from_z, wide) + 1)
+    for z in z1..z2 { for x in x1..x2 {
+        w.release(x, z)
+        let f = (z * w.across + x).to_u64()
+        if !add {
+            w.fields[f].solids.retain { k => k != index.to_u32() }
+        } else if b.x + more >= w.from_x && b.z + more >= w.from_z {
+            // Keep exactly the same candidates and tie order as a freshly laid map.
+            if x < field_at(a.x - more - w.from_x, wide) || x > field_at(b.x + more - w.from_x, wide) { continue }
+            if z < field_at(a.z - more - w.from_z, wide) || z > field_at(b.z + more - w.from_z, wide) { continue }
+            w.fields[f].solids.push(index.to_u32())
+            w.fields[f].solids.sort_by { (i: u32, j: u32) -> std.Ordering => i.cmp(j) }
+        }
+    } }
+    if w.dead_spots > 2048 {
+        w.spots.clear()
+        for f in mut w.fields { f.laid = false ; f.first.clear() }
+        w.dead_spots = 0
+    }
+}
+
+/// Only maps with changes need to remember which indices are still in use.
+priv fn Ways.begin_change(mut w: Ways) {
+    w.forget()
+    if w.alive.is_empty() {
+        for s in w.solids {
+            let (a, b) = s.bounds()
+            w.alive.push(a.is_finite() && b.is_finite())
+        }
+    }
+}
+
+/// Reuse the original index, even for a door previously removed.
+pub fn Ways.replace_solid(mut w: Ways, index: u64, solid: Solid) -> bool {
+    let (a, b) = solid.bounds()
+    // a map laid of nothing has no edges, so nothing can stand in it
+    if w.fields.is_empty() || index >= w.solids.len() || !a.is_finite() || !b.is_finite() { return false }
+    w.begin_change()
+    if w.alive[index] { w.change_fields(index, false) }
+    w.solids[index] = solid
+    w.alive[index] = true
+    w.change_fields(index, true)
+    true
+}
+
+pub fn Ways.remove_solid(mut w: Ways, index: u64) -> bool {
+    if index >= w.solids.len() || (!w.alive.is_empty() && !w.alive[index]) { return false }
+    let (a, b) = w.solids[index].bounds()
+    if !a.is_finite() || !b.is_finite() { return false }
+    w.begin_change()
+    w.change_fields(index, false)
+    w.alive[index] = false
+    true
+}
+
+/// Append inside the current map. To extend its edges build a new map.
+pub fn Ways.add_solid(mut w: Ways, solid: Solid) -> Option<u64> {
+    let (a, b) = solid.bounds()
+    let index = w.solids.len()
+    if w.fields.is_empty() || index >= NO_SPOT.to_u64() || !a.is_finite() || !b.is_finite() { return .None }
+    let wide = w.cell * SIDE.to_f32()
+    if a.x < w.from_x || b.x > w.from_x + w.across.to_f32() * wide { return .None }
+    if a.z < w.from_z || b.z > w.from_z + w.deep.to_f32() * wide { return .None }
+    w.begin_change()
+    w.solids.push(solid)
+    w.alive.push(true)
+    w.change_fields(index, true)
+    .Some(index)
+}
 
 /// How much room a body standing there has, from its middle to what is nearest, and which way leads away from that. Low things that one steps over
 /// don't count.
@@ -339,12 +450,29 @@ pub fn Ways.far(w: Ways, at: Vec3) -> Option<f32> {
     let .Some(n) = w.under(at, true) else { return .None }
     .Some(w.spots[n.to_u64()].far.to_f32() * w.cell * 0.1)
 }
+fn Ways.leads_to(w: Ways) -> Vec3 { w.goal }
 /// Which way to go from here, 1 long and level. `Vec3 {}` at the goal, and where there is no way.
 pub fn Ways.from(w: Ways, at: Vec3) -> Vec3 {
     let .Some(n) = w.under(at, true) else { return Vec3 {} }
+    w.goes(at, n).0
+}
+/// The same way, and how far it is: as `far`, but where one sees the goal to the hair, and not from cell to cell.
+fn Ways.way_and_far(w: Ways, at: Vec3) -> (Vec3, Option<f32>) {
+    let .Some(n) = w.under(at, true) else { return (Vec3 {}, .None) }
+    let (way, sees) = w.goes(at, n)
+    let (far, to) = (w.spots[n.to_u64()].far.to_f32() * w.cell * 0.1, w.goal.minus(at).level())
+    // Of a goal on the corner of its cell one misses the cell. A hair before it one doesn't.
+    if !sees && far - w.cell * 1.5 <= to.length() {
+        let before = w.goal.minus(to.unit().times(0.01))
+        sees = w.straight(at, vec3(before.x, w.spots[w.at.to_u64()].at.y, before.z), n)
+    }
+    (way, .Some(if sees { to.length() } else { far }))
+}
+/// The way from here, on spot `n`, and whether nothing is between here and the goal.
+priv fn Ways.goes(w: Ways, at: Vec3, n: u32) -> (Vec3, bool) {
     let s = w.spots[n.to_u64()]
     let to = w.goal.minus(at)
-    if s.far <= 14 || w.straight(at, vec3(w.goal.x, w.spots[w.at.to_u64()].at.y, w.goal.z), n) { return to.level().unit() }
+    if s.far <= 14 || w.straight(at, vec3(w.goal.x, w.spots[w.at.to_u64()].at.y, w.goal.z), n) { return (to.level().unit(), true) }
     // along the way as far as one sees it: so they cut corners as people do, and don't walk from cell to cell
     let goes = s
     if s.next != NO_SPOT { goes = w.spots[s.next.to_u64()] }
@@ -355,7 +483,7 @@ pub fn Ways.from(w: Ways, at: Vec3) -> Vec3 {
         if !w.straight(at, ahead.at, n) { break }
         goes = ahead
     }
-    goes.at.minus(at).level().unit_or(to.level().unit())
+    (goes.at.minus(at).level().unit_or(to.level().unit()), false)
 }
 /// Only take a shortcut where both ends and all cells between are clear. In a narrow cell follow the checked link instead.
 priv fn Ways.straight(w: Ways, from: Vec3, to: Vec3, n: u32) -> bool {
@@ -416,43 +544,49 @@ pub fn apart_all(radius: f32, places: [Vec3]) -> Vec<Vec3> {
         for k in 0..places.len() { out[k] = apart(k, radius, places) }
         return out
     }
-    // Many cells share a drawer, so each place also keeps its cell.
-    let drawers: u64 = 64
-    while drawers < places.len() * 2 { drawers *= 2 }
-    let first: Vec<u32> = Vec.filled(drawers, NO_SPOT)
-    let next: Vec<u32> = Vec.filled(places.len(), NO_SPOT)
-    let cells: Vec<(i32, i32)> = Vec.filled(places.len(), (0i32, 0i32))
-    for k in 0..places.len() {
-        let p = places[k]
-        if !p.is_finite() { continue }
-        let cell = ((p.x / wide).floor().to_i32(), (p.z / wide).floor().to_i32())
-        let d = drawer(cell.0, cell.1, drawers)
-        cells[k] = cell
-        next[k] = first[d]
-        first[d] = k.to_u32()
-    }
     // Number after number gives its part to all beside it. So each adds up its parts in the order of `apart`, and rounds the same.
+    let (cells, near) = (cells_of(wide, places), Vec.new<u32>())
     for j in 0..places.len() {
-        let at = places[j]
-        if !at.is_finite() { continue }
-        let (cx, cz) = cells[j]
-        for x in cx - 1..cx + 2 {
-            for z in cz - 1..cz + 2 {
-                let n = first[drawer(x, z, drawers)]
-                while n != NO_SPOT {
-                    let k = n.to_u64()
-                    n = next[k]
-                    if k == j || cells[k].0 != x || cells[k].1 != z { continue }
-                    out[k] = out[k].plus(gives(k, places[k], at, room))
-                }
-            }
-        }
+        cells.near(j, mut near)
+        for n in near { let k = n.to_u64() ; out[k] = out[k].plus(gives(k, places[k], places[j], room)) }
     }
     for k in 0..out.len() { out[k] = out[k].times(2.0) }
     out
 }
+/// Places sorted into square cells. Many cells share a drawer, so each place also keeps its cell. One that is no number is in none.
+struct Cells { drawers: u64, first: Vec<u32>, next: Vec<u32>, of: Vec<Option<(i32, i32)>> }
+fn cells_of(wide: f32, places: [Vec3]) -> Cells {
+    let drawers: u64 = 64
+    while drawers < places.len() * 2 { drawers *= 2 }
+    let c = Cells { drawers, first: Vec.filled(drawers, NO_SPOT), next: Vec.filled(places.len(), NO_SPOT), of: Vec.filled(places.len(), Option<(i32, i32)>.None) }
+    for k in 0..places.len() {
+        let p = places[k]
+        if !p.is_finite() { continue }
+        let (x, z) = ((p.x / wide).floor().to_i32(), (p.z / wide).floor().to_i32())
+        let d = drawer(x, z, drawers)
+        c.of[k] = .Some((x, z))
+        c.next[k] = c.first[d]
+        c.first[d] = k.to_u32()
+    }
+    c
+}
+/// The numbers of all others in its cell and the eight round it.
+fn Cells.near(c: Cells, j: u64, mut out: Vec<u32>) {
+    out.clear()
+    let .Some((cx, cz)) = c.of[j] else { return }
+    for x in cx - 1..cx + 2 {
+        for z in cz - 1..cz + 2 {
+            let n = c.first[drawer(x, z, c.drawers)]
+            while n != NO_SPOT {
+                let k = n.to_u64()
+                if k != j && c.of[k] == .Some((x, z)) { out.push(n) }
+                n = c.next[k]
+            }
+        }
+    }
+}
 /// Whether f32 still tells neighbours apart in cells so wide. Beyond that everybody is asked by themselves.
-priv fn in_cells(wide: f32, places: [Vec3]) -> bool {
+fn in_cells(wide: f32, places: [Vec3]) -> bool {
     if !wide.is_finite() { return false }
     for p in places { if p.is_finite() && !((p.x / wide).abs() < 100000.0 && (p.z / wide).abs() < 100000.0) { return false } }
     true
@@ -460,7 +594,7 @@ priv fn in_cells(wide: f32, places: [Vec3]) -> bool {
 priv fn drawer(x: i32, z: i32, drawers: u64) -> u64 { ((x.to_i64() * 73856093) ^ (z.to_i64() * 19349663)).abs().to_u64() % drawers }
 
 /// How far the one at `at`, number `k`, gives way to one at `other`.
-priv fn gives(k: u64, at: Vec3, other: Vec3, room: f32) -> Vec3 {
+fn gives(k: u64, at: Vec3, other: Vec3, room: f32) -> Vec3 {
     let off = at.minus(other)
     // Most of a crowd is far away along one axis already: that needs no root. A place that is no number ends here, too.
     if !(off.x.abs() < room && off.z.abs() < room) || !(off.y.abs() <= TALL) { return Vec3 {} }

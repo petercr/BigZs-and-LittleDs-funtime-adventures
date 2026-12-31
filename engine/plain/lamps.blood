@@ -47,10 +47,11 @@ priv fn marked(h: u64, floats: [f32]) -> u64 {
 }
 priv const MARK: u64 = 0xcbf29ce484222325
 
-fn caster_of(t: kit.Thing, mesh: u32, place: u32, block: Block, sways: bool) -> Caster {
+/// `anew`: how often its shape was sent anew.
+fn caster_of(t: kit.Thing, mesh: u32, anew: u32, place: u32, block: Block, sways: bool) -> Caster {
     Caster {
         mesh, thing: place, block, sways
-        mark: marked(MARK, [mesh.to_f32(), t.at.x, t.at.y, t.at.z, t.size.x, t.size.y, t.size.z, t.turn.x, t.turn.y, t.turn.z, t.turn.w])
+        mark: marked(MARK, [mesh.to_f32(), anew.to_f32(), t.at.x, t.at.y, t.at.z, t.size.x, t.size.y, t.size.z, t.turn.x, t.turn.y, t.turn.z, t.turn.w, t.season])
     }
 }
 /// Whether some of it may stand on this side of a lamp. `ahead` and the four edges of the side each cut a part away.

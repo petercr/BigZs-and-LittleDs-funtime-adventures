@@ -23,7 +23,7 @@ pub struct Save { priv version: u32, priv lines: str, priv names: Set<str>, priv
 fn Save.new(version: u32) -> Save { Save { version, lines: "", names: Set.new<str>(), fields: 0, wrong: "" } }
 
 /// Letters, digits, _ and . only, 1 to 64 of them.
-priv fn is_field(name: str) -> bool {
+fn is_field(name: str) -> bool {
     if name.is_empty() || name.len() > LONGEST_NAME { return false }
     for c in name.chars() {
         if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46 || c == 95) { return false }
@@ -31,7 +31,7 @@ priv fn is_field(name: str) -> bool {
     true
 }
 /// Signs that end a line or do something unseen, and those that turn the writing direction. A text has none of them.
-priv fn is_odd_sign(c: u32) -> bool { c < 32 || (c >= 127 && c < 160) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) }
+fn is_odd_sign(c: u32) -> bool { c < 32 || (c >= 127 && c < 160) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) }
 priv fn has_odd_sign(text: str) -> bool {
     for c in text.chars() { if is_odd_sign(c) { return true } }
     false

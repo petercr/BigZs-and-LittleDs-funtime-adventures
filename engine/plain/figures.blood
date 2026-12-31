@@ -55,6 +55,9 @@ priv const TURNED: f32 = 0.05
 /// So many poses are shared at most, or a crowd in a very long clip would only look for each other.
 priv const MOST_SHARED: u64 = 256
 struct Cast {
+    target_groups: u64 = 0
+    marches: Vec<March> = []
+    aspect: f32 = 1.7777778
     crew: figure.Crew
     roles: Vec<Role>
     looks: Vec<f32>
@@ -77,26 +80,29 @@ fn cast_of(files: [str], mut p: Painter) -> Cast {
     let c = Cast { crew, roles: [Role { file: f.clone(), guest: [] } for f in files], looks: [], room: 0, shining: [], standing: [] }
     c.widen(16, mut p)
     c.group(mut p)
+    c.figure_pipelines(mut p)
+    c
+}
+priv fn Cast.figure_pipelines(c: Cast, mut p: Painter) {
     // the same surface as a thing's: only where a corner is comes from the joints
     let other: fn(str) -> str = { wgsl => wgsl.replace("@vertex fn vs(", "@vertex fn stiff(") }
-    p.out.shader(FIGURE_SHADERS, "$FRAME_WGSL$WIND_WGSL${sun.WGSL}$AIR_WGSL$STUFF_WGSL$LAID_WGSL${other(THING_WGSL)}${figure.POSED_WGSL}$FIGURE_WGSL")
-    p.out.shader(FIGURE_SHADERS + 4, "$FRAME_WGSL$WIND_WGSL${sun.WGSL}$AIR_WGSL$STUFF_WGSL$LAID_WGSL${other(painted_shader())}${figure.POSED_WGSL}$FIGURE_WGSL")
-    p.out.shader(FIGURE_SHADERS + 1, "$FRAME_WGSL$WIND_WGSL${lens.NORMAL_WGSL}${other(FORM_WGSL)}${figure.POSED_WGSL}$FIGURE_FORM_WGSL")
-    p.out.shader(FIGURE_SHADERS + 2, "${sun.CAST_WGSL}${figure.POSED_WGSL}$FIGURE_SHADE_WGSL")
-    p.out.shader(FIGURE_SHADERS + 3, "$LAMP_CAST_WGSL${figure.POSED_WGSL}$FIGURE_SHADE_WGSL")
+    p.shader(FIGURE_SHADERS, "$FRAME_WGSL$WIND_WGSL${sun.WGSL}$AIR_WGSL$STUFF_WGSL$LAID_WGSL${other(THING_WGSL)}${figure.POSED_WGSL}$FIGURE_WGSL")
+    p.shader(FIGURE_SHADERS + 4, "$FRAME_WGSL$WIND_WGSL${sun.WGSL}$AIR_WGSL$STUFF_WGSL$LAID_WGSL${other(painted_shader())}${figure.POSED_WGSL}$FIGURE_WGSL")
+    p.shader(FIGURE_SHADERS + 1, "$FRAME_WGSL$WIND_WGSL${lens.NORMAL_WGSL}${other(FORM_WGSL)}${figure.POSED_WGSL}$FIGURE_FORM_WGSL")
+    p.shader(FIGURE_SHADERS + 2, "${sun.CAST_WGSL}${figure.POSED_WGSL}$FIGURE_SHADE_WGSL")
+    p.shader(FIGURE_SHADERS + 3, "$LAMP_CAST_WGSL${figure.POSED_WGSL}$FIGURE_SHADE_WGSL")
     let slots: Vec<render.VertexSlot> = [render.VertexSlot { stride: CORNER_BYTES, per_instance: false, attrs: [(0, 0, .F32x3), (1, 12, .F32x3), (2, 24, .F32x2), (3, 32, .F32x4), (4, 48, .F32x4)] }]
     for s in c.crew.skin_slots(SKIN_AT) { slots.push(s.clone()) }
     figure_passes(mut p, slots)
     let before = p.seen.is_some()
-    p.out.pipeline(FIGURE_PIPELINES + 5, render.Pipeline { shader: FIGURE_SHADERS, layouts: [FIGURE_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(.Greater), depth_write: false, blend: 1, cull: 0 })
+    p.pipeline(FIGURE_PIPELINES + 5, render.Pipeline { shader: FIGURE_SHADERS, layouts: [FIGURE_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(.Greater), depth_write: false, blend: 1, cull: 0 })
     // both sides: a mirrored limb has its triangles the other way round
-    p.out.pipeline(FIGURE_PIPELINES, render.Pipeline { shader: FIGURE_SHADERS, layouts: [FIGURE_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(if before { .GreaterEqual } else { .Greater }), depth_write: !before, cull: 0 })
-    p.out.pipeline(PAINTED_FIGURE, render.Pipeline { shader: FIGURE_SHADERS + 4, layouts: [FIGURE_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(if before { .GreaterEqual } else { .Greater }), depth_write: !before, cull: 0 })
-    if before { p.out.pipeline(FIGURE_PIPELINES + 1, render.Pipeline { shader: FIGURE_SHADERS + 1, layouts: [FIGURE_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(.Greater), cull: 0 }) }
-    p.out.pipeline(FIGURE_PIPELINES + 2, render.Pipeline { shader: FIGURE_SHADERS + 2, layouts: [FIGURE_LAYOUT, p.light.cast_layout()], slots: slots.clone(), depth: .Some(.Less), depth_bias: 2, cull: 0, has_fragment: false })
-    p.out.pipeline(FIGURE_PIPELINES + 4, render.Pipeline { shader: FIGURE_SHADERS, layouts: [FIGURE_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(.Greater), cull: 0 })
-    p.out.pipeline(FIGURE_PIPELINES + 3, render.Pipeline { shader: FIGURE_SHADERS + 3, layouts: [FIGURE_LAYOUT, FRAME_LAYOUT], slots, depth: .Some(.Less), depth_bias: 2, cull: 0, has_fragment: false })
-    c
+    p.pipeline(FIGURE_PIPELINES, render.Pipeline { shader: FIGURE_SHADERS, layouts: [FIGURE_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(if before { .GreaterEqual } else { .Greater }), depth_write: !before, cull: 0 })
+    p.pipeline(PAINTED_FIGURE, render.Pipeline { shader: FIGURE_SHADERS + 4, layouts: [FIGURE_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(if before { .GreaterEqual } else { .Greater }), depth_write: !before, cull: 0 })
+    if before { p.pipeline(FIGURE_PIPELINES + 1, render.Pipeline { shader: FIGURE_SHADERS + 1, layouts: [FIGURE_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(.Greater), cull: 0 }) }
+    p.pipeline(FIGURE_PIPELINES + 2, render.Pipeline { shader: FIGURE_SHADERS + 2, layouts: [FIGURE_LAYOUT, p.light.cast_layout()], slots: slots.clone(), depth: .Some(.Less), depth_bias: 2, cull: 0, has_fragment: false })
+    p.pipeline(FIGURE_PIPELINES + 4, render.Pipeline { shader: FIGURE_SHADERS, layouts: [FIGURE_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(.Greater), cull: 0 })
+    p.pipeline(FIGURE_PIPELINES + 3, render.Pipeline { shader: FIGURE_SHADERS + 3, layouts: [FIGURE_LAYOUT, FRAME_LAYOUT], slots, depth: .Some(.Less), depth_bias: 2, cull: 0, has_fragment: false })
 }
 priv fn Cast.widen(mut c: Cast, room: u32, mut p: Painter) {
     if c.room > 0 { p.out.free(LOOKS) }
@@ -158,7 +164,7 @@ priv fn figure_buffers(m: model.Model) -> (std.bytes.Bytes, std.bytes.Bytes) {
         let bare = surface(m, .None)
         for v in 0..looks.len() {
             let (s, shows) = if looks[v] is .Some(k) { parts[k] } else { (bare, false) }
-            corner(mut out, mesh, v, here, s, shows)
+            corner(mut out, mesh, v, here, s, shows, .None, false)
             if masked {
                 let pair = if looks[v] is .Some(k) { cut_of(m, mesh.primitives[k].material) ?? (1.0f32, 0.0f32) } else { (1.0f32, 0.0f32) }
                 cut_corner(mut cuts, mesh, v, pair)
@@ -170,6 +176,9 @@ priv fn figure_buffers(m: model.Model) -> (std.bytes.Bytes, std.bytes.Bytes) {
 
 /// Every name that the picture's figures were ever asked for, held against their files. It paints nothing.
 fn Cast.names(c: Cast, picture: kit.Picture, mut p: Painter) {
+    for group in picture.crowds {
+        if group.kind >= c.marches.len() { p.says("Name crowd number ${group.kind} in crowds(), counting from zero.") ; return }
+    }
     for a in picture.actors { c.knows(a, [], mut p) }
     for h in picture.held { c.knows(h.by, [h.joint.clone()], mut p) }
     for b in picture.borne { c.knows(b.by, [b.joint.clone()], mut p) }
@@ -190,7 +199,7 @@ priv fn Cast.knows(c: Cast, a: kit.Actor, more: [str], mut p: Painter) {
         p.says("The shapes of assets/$file didn't fit on the graphics card (more than 64 MiB of morph targets). Use fewer targets or fewer corners.")
     }
 }
-priv fn Cast.role(c: Cast, file: str) -> Option<u64> { c.roles.view_of().find_index { r => r.file == file } }
+fn Cast.role(c: Cast, file: str) -> Option<u64> { c.roles.view_of().find_index { r => r.file == file } }
 
 /// Poses everybody in the picture, and puts what they hold among its things. One whose file isn't there yet isn't seen, nor what it holds.
 fn Cast.pose(mut c: Cast, mut picture: kit.Picture, mut p: Painter) {
@@ -204,6 +213,7 @@ fn Cast.pose(mut c: Cast, mut picture: kit.Picture, mut p: Painter) {
     c.alone = false
     c.high = 2.0 * (picture.camera.lens * 0.5).tan()
     for r in 0..c.roles.len() { if !c.roles[r].guest.is_empty() { c.roles[r].guest[0].casting = 0 ; c.roles[r].guest[0].boxes.clear() ; c.roles[r].guest[0].actors.clear() ; c.roles[r].guest[0].shared.clear() } }
+    if !c.marches.is_empty() || !picture.crowds.is_empty() { c.march(mut picture, mut p) }
     // those that throw a shadow first, so that they are one draw as well
     for casts in [true, false] { for i in 0..picture.actors.len() { if picture.actors[i].casts == casts { c.put(picture.actors[i], i, picture.between, mut p) } } }
     for h in picture.held {
@@ -371,16 +381,30 @@ fn turn_of(m: [f32; 12]) -> kit.Turn {
 }
 
 impl Others for Cast {
+    fn pipelines(o: Self, mut p: Painter) {
+        o.figure_pipelines(mut p)
+        if !o.marches.is_empty() { walk_pipelines(mut p) }
+    }
     fn lights(o: Self) -> Vec<Light> { [Light { at: l.at, reach: l.reach, light: l.light, size: l.size, source: l.source } for l in o.shining] }
     fn stand(o: Self) -> Vec<(kit.Vec3, f32)> { o.standing.clone() }
     fn send(mut o: Self, mut p: Painter) {
         let many = (o.looks.len() / 4).to_u32()
         let anew = o.crew.grows() || many > o.room
         // a group before what is in it
-        if anew { p.out.free(FIGURE_GROUP) ; p.out.free(FIGURE_MIRROR_GROUP) }
+        if anew {
+            p.out.free(FIGURE_GROUP)
+            p.out.free(FIGURE_MIRROR_GROUP)
+            for i in 0..o.target_groups { p.out.free(p.targets[i].id + 5) }
+            o.target_groups = 0
+        }
         let _ = o.crew.send(mut p.out)
         if many > o.room { o.widen(many * 2, mut p) }
         if anew { o.group(mut p) }
+        for i in o.target_groups..p.targets.len() {
+            let id = p.targets[i].id
+            p.out.group(id + 5, FIGURE_LAYOUT, [(.Uniform, id + 3), (.Storage, o.crew.joints()), (.Storage, LOOKS)])
+        }
+        o.target_groups = p.targets.len()
         if many == 0 { return }
         let b = std.bytes.Bytes.with_capacity(o.looks.len() * 4)
         for x in o.looks { b.push_u32_le(x.to_bits()) }
@@ -458,7 +482,7 @@ priv fn Cast.bind_part(c: Cast, g: Guest, part: figure.Part, pass: u32, mut p: P
     let base = if mask { if both { CUT_SHEETS } else { CUT_FIGURES } } else if both { SHEETS } else { FIGURE_PIPELINES }
     let set: Option<u64> = if part.material is .Some(i) { g.sets[i] } else { .None }
     let painted = pass == 0 && base == FIGURE_PIPELINES && p.has_normal(set)
-    p.out.use_pipeline(if painted { PAINTED_FIGURE } else { base + pass })
+    p.out.use_pipeline(p.lit_by(if painted { PAINTED_FIGURE } else { base + pass }))
     if mask && g.cuts is .Some(id) { p.out.vertices(3, id, 0) }
     if mask || (!shadow && pass != 1) {
         p.out.use_group(if pass == 1 { 1 } else { 2 }, if set is .Some(s) { p.sets[s].group } else { NO_PICTURES })
@@ -469,8 +493,11 @@ priv fn Cast.bind_part(c: Cast, g: Guest, part: figure.Part, pass: u32, mut p: P
     p.out.indices(c.crew.indices(part.kind), 0)
 }
 priv fn Cast.draw(c: Cast, pipeline: u32, shadow: bool, view: View, mut p: Painter) {
+    let group = if pipeline == 4 && view is .Camera(s) { s.figures } else { FIGURE_GROUP }
+    // Only the crowd members nearest the player are ordinary actors. The other rings need the main eye or the floor.
+    if group == FIGURE_GROUP || group == FIGURE_MIRROR_GROUP { c.draw_crowds(pipeline, shadow, mut p) }
     if c.crew.parts().is_empty() { return }
-    p.out.use_group(0, if pipeline == 4 { FIGURE_MIRROR_GROUP } else { FIGURE_GROUP })
+    p.out.use_group(0, group)
     if pipeline == 0 { p.out.use_group(3, if p.ease.corners { SEEN_GROUP } else { OPEN_GROUP }) }
     for part in c.crew.parts() {
         for r in c.roles {
@@ -537,13 +564,13 @@ priv fn figure_passes(mut p: Painter, slots: Vec<render.VertexSlot>) {
             colour = colour.replace("out.face = 2u;", side)
             depth = depth.replace("out.face = 2u;", side)
         }
-        p.out.shader(shader, "$FRAME_WGSL$WIND_WGSL${sun.WGSL}$AIR_WGSL$STUFF_WGSL$LAID_WGSL$colour")
-        p.out.shader(shader + 1, "$FRAME_WGSL$WIND_WGSL${lens.NORMAL_WGSL}$depth")
+        p.shader(shader, "$FRAME_WGSL$WIND_WGSL${sun.WGSL}$AIR_WGSL$STUFF_WGSL$LAID_WGSL$colour")
+        p.shader(shader + 1, "$FRAME_WGSL$WIND_WGSL${lens.NORMAL_WGSL}$depth")
         for pass in [0u32, 1, 4, 5] {
             if (pass == 5 && mask) || (pass == 1 && !before) { continue }
             let layouts: Vec<u32> = if pass == 1 { if mask { [FIGURE_LAYOUT, SURFACE_LAYOUT] } else { [FIGURE_LAYOUT] } } else { [FIGURE_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT] }
             let equal = pass == 0 && before
-            p.out.pipeline(base + pass, render.Pipeline { shader: if pass == 1 { shader + 1 } else { shader }, layouts,
+            p.pipeline(base + pass, render.Pipeline { shader: if pass == 1 { shader + 1 } else { shader }, layouts,
                 slots: if mask { cut.clone() } else { slots.clone() }, targets: [.Rgba16Float], depth: .Some(if equal { .GreaterEqual } else { .Greater }),
                 depth_write: !equal && pass != 5, blend: if pass == 5 { 1 } else { 0 }, cull: 0 })
         }
@@ -551,8 +578,8 @@ priv fn figure_passes(mut p: Painter, slots: Vec<render.VertexSlot>) {
     for pass in [2u32, 3] {
         let shadow = if pass == 2 { sun.CAST_WGSL } else { LAMP_CAST_WGSL }
         let shader = SHEET_SHADERS + 4 + pass
-        p.out.shader(shader, "$FRAME_WGSL$WIND_WGSL$shadow$posed${stiff(CUT_SHADOW_WGSL)}$FIGURE_CUT_WGSL")
-        p.out.pipeline(CUT_FIGURES + pass, render.Pipeline { shader, layouts: [FIGURE_LAYOUT, if pass == 2 { p.light.cast_layout() } else { FRAME_LAYOUT }, SURFACE_LAYOUT], slots: cut.clone(), depth: .Some(.Less), depth_bias: 2, cull: 0 })
+        p.shader(shader, "$FRAME_WGSL$WIND_WGSL$shadow$posed${stiff(CUT_SHADOW_WGSL)}$FIGURE_CUT_WGSL")
+        p.pipeline(CUT_FIGURES + pass, render.Pipeline { shader, layouts: [FIGURE_LAYOUT, if pass == 2 { p.light.cast_layout() } else { FRAME_LAYOUT }, SURFACE_LAYOUT], slots: cut.clone(), depth: .Some(.Less), depth_bias: 2, cull: 0 })
     }
 }
 
@@ -561,8 +588,9 @@ struct DrawnFigure { file: str, buffer: u32, instances: u32, triangles: u64 }
 fn Cast.drawn_items(c: Cast) -> Vec<DrawnFigure> {
     let out: Vec<DrawnFigure> = []
     let parts = c.crew.parts()
-    if parts.is_empty() { return out }
-    for r in c.roles {
+    if parts.is_empty() && c.marches.is_empty() { return out }
+    for i in 0..c.roles.len() {
+        let r = c.roles[i]
         if r.guest.is_empty() { continue }
         let g = r.guest[0]
         let (instances, triangles) = (0u32, 0u64)
@@ -570,6 +598,11 @@ fn Cast.drawn_items(c: Cast) -> Vec<DrawnFigure> {
             if part.kind != g.kind || part.many == 0 { continue }
             if part.many > instances { instances = part.many }
             triangles += (part.count.to_u64() / 3) * part.many.to_u64()
+        }
+        for a in c.marches {
+            if a.role != i { continue }
+            instances += a.walkers
+            triangles += (a.count / 3).to_u64() * a.middle.to_u64() + 2 * a.far.to_u64()
         }
         if instances > 0 { out.push(DrawnFigure { file: r.file.clone(), buffer: g.corners, instances, triangles }) }
     }

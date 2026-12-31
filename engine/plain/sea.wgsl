@@ -94,7 +94,7 @@ fn water_at(s: Spot) -> vec4f {
   let clear = max(frame.sea_at.z, 0.05);
   let cover = 1.0 - exp(-deep / clear * 1.6);
 
-  let shade = sun_shadow(place, vec3f(0.0, 1.0, 0.0), s.at.xy);
+  let shade = sun_shadow(place, vec3f(0.0, 1.0, 0.0), s.at.xy) * cloud_shade(place);
   let day = sun.sun_light.rgb / PI * max(sun.to_sun.y, 0.05) * shade + ambient_from(vec3f(0.0, 1.0, 0.0));
   // light comes through the tops of the waves
   let through = 0.8 + 0.9 * saturate(slope.x * 2.0 + slope.y);

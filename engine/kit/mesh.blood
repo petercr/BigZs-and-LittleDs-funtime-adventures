@@ -16,9 +16,13 @@ pub struct Mesh {
     pub paints: Vec<Vec3> = []
     /// How the wind takes each corner of a thing with `sway`: bend, loose, cluster, flutter (wind.blood). Empty: not at all.
     pub winds: Vec<[f32; 4]> = []
+    /// What it is, for the tools: "bridge". Empty: they say "shape" and its number.
+    pub name: str = ""
 }
 
 pub fn Mesh.new() -> Mesh { Mesh { corners: [], indices: [] } }
+/// The name by which `orc sense` and `orc speed --prices` call it: `m.called("bridge")`. It changes nothing in the picture.
+pub fn Mesh.called(mut m: Mesh, name: str) { m.name = name.clone() }
 pub fn Mesh.triangles(m: Mesh) -> u64 { m.indices.len() / 3 }
 
 /// Adds a corner and gives its number.
