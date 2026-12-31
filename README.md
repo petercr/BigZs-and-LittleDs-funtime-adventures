@@ -50,7 +50,13 @@ entire trail list --project gh/petercr --repo gh/petercr/BigZs-and-LittleDs-funt
 entire trail create --title "What this branch does"
 ```
 
-Entire also records AI coding sessions. Because this repo is public, `.entire/settings.json` sends those logs to a separate private repo when you push. Keep that setting, since the logs contain whole conversations.
+Entire also records AI coding sessions, and the logs contain whole conversations. Because this repo is public, `checkpoint_remote` in `.entire/settings.json` sends them to a separate repo, `petercr/BigZs-and-LittleDs-funtime-adventures-checkpoints`, when you push. Keep that setting.
+
+That repo must stay private. The settings file only names it; its visibility is set on GitHub. To check it, run this with an account that has access, and expect `PRIVATE`:
+
+```sh
+gh repo view petercr/BigZs-and-LittleDs-funtime-adventures-checkpoints --json visibility --jq .visibility
+```
 
 ## Rebuild the art
 
