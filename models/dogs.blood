@@ -66,12 +66,11 @@ priv fn hair(p: carve.V3, seed: u32) -> f32 {
 }
 
 // Eyes. Each looks a little outwards; s is +1 for the dog's left eye, and only the glints need it.
-priv struct Look { at: (f32,f32,f32), r: f32, wide: f32, lid: f32 }
+priv struct Look { at: (f32,f32,f32), r: f32, wide: f32 }
 priv fn in_eye(p: carve.V3, k: Look) -> carve.V3 { carve.turned(p.sub(carve.at3(k.at.0,k.at.1,k.at.2)),-k.wide) }
 priv fn opening(e: carve.V3, k: Look) -> f32 {
-    let r = k.r
-    // Round, with a soft upper lid and the outer corner a touch lower: the puppy look.
-    oval(carve.at3(e.x,e.y+0.13*e.x,e.z),0.0,-0.5*k.lid*r,r*0.8,r*0.88,r*(0.87-0.5*k.lid),r*0.9)
+    // A circular opening centred on the pupil keeps the whole iris visible.
+    carve.sdf_sphere(e.sub(carve.at3(0.0,0.0,k.r*0.8)),k.r*0.93)
 }
 priv fn with_eyes(skin: f32, p: carve.V3, k: Look) -> f32 {
     let e = in_eye(p,k)

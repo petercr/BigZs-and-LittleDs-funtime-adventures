@@ -4,13 +4,30 @@ namespace models
 @derive(Copy)
 pub struct Zarah {}
 
-priv const Z_EYE: Look = Look { at:(0.104,0.7,0.407), r:0.064, wide:0.2, lid:0.17 }
+priv const Z_EYE: Look = Look { at:(0.099,0.725,0.443), r:0.048, wide:0.12 }
 
-/// The mouth is bent upwards at both ends, so it smiles.
-priv fn z_smile(p: carve.V3) -> carve.V3 { carve.at3(p.x,p.y-4.2*p.x*p.x,p.z) }
-priv fn z_mouth(p: carve.V3) -> f32 { oval(z_smile(p),0.0,0.579,0.53,0.07,0.019,0.085) }
+// Shorten the bridge by 45 mm of its 223 mm reach. Fade the extra width
+// out before the tip so the nose and hanging tongue keep their shape.
+priv fn z_snout(p: carve.V3) -> carve.V3 {
+    let base = carve.ramp(0.59,0.49,p.z)
+    let reach = 0.045*carve.ramp(0.43,0.59,p.z)
+    carve.at3(p.x/(1.0+0.1*base),p.y,p.z+reach)
+}
+priv fn z_muzzle(p: carve.V3) -> carve.V3 {
+    let q = z_snout(p)
+    carve.at3(q.x,q.y+0.22*(q.z-0.43),q.z)
+}
+priv fn z_mouth(p: carve.V3) -> f32 {
+    let q = z_muzzle(p)
+    oval(carve.at3(q.x,q.y-4.2*q.x*q.x,q.z),0.0,0.579,0.578,0.071,0.019,0.125)
+}
+priv fn z_nose(p: carve.V3) -> f32 { nose(z_snout(p),0.612,0.653,1.0) }
+priv fn z_hair(p: carve.V3) -> f32 {
+    // Shorter fur on the bridge and around the nose.
+    hair(p,13u32)*carve.ramp(0.665,0.485,z_snout(p).z)
+}
 priv fn z_tongue(p: carve.V3) -> f32 {
-    join(oval(p,0.0,0.571,0.518,0.037,0.012,0.055),oval(p,0.0,0.549,0.562,0.033,0.035,0.011),0.02)
+    join(oval(z_muzzle(p),0.0,0.571,0.613,0.037,0.012,0.065),oval(z_snout(p),0.0,0.498,0.665,0.033,0.035,0.011),0.02)
 }
 priv fn z_ear(p: carve.V3) -> f32 {
     // It rises from the skull, then folds over: a soft triangle that curls towards its tip.
@@ -43,17 +60,20 @@ priv fn z_tail(p: carve.V3) -> f32 {
     join(t,lock(p,carve.at3(0.0,0.77,-0.42),carve.at3(0.0,0.875,-0.335),0.066,0.018),0.06)
 }
 priv fn z_head(p: carve.V3) -> f32 {
-    let h = oval(p,0.0,0.705,0.255,0.225,0.212,0.205)
+    let h = oval(p,0.0,0.702,0.272,0.215,0.224,0.222)
     // Fluffy cheeks, in locks that point back and down.
-    h = join(h,oval(p,0.11,0.622,0.3,0.118,0.098,0.12),0.06)
+    h = join(h,oval(p,0.1,0.62,0.321,0.111,0.107,0.138),0.06)
     h = join(h,lock(p,carve.at3(0.155,0.66,0.26),carve.at3(0.194,0.61,0.22),0.075,0.05),0.06)
     h = join(h,lock(p,carve.at3(0.14,0.6,0.27),carve.at3(0.155,0.56,0.24),0.072,0.05),0.06)
-    // A short, soft muzzle.
-    h = join(h,oval(p,0.0,0.642,0.44,0.082,0.062,0.115),0.05)
-    h = join(h,oval(p,0.037,0.617,0.487,0.054,0.042,0.063),0.02)
-    let jaw = oval(p,0.0,0.553,0.462,0.062,0.032,0.076)
+    // Tapered bridge with rounded whisker pads at the tip.
+    let q = z_muzzle(p)
+    h = join(h,oval(q,0.0,0.642,0.505,0.083,0.066,0.156),0.055)
+    h = join(h,oval(q,0.035,0.617,0.576,0.054,0.044,0.08),0.028)
+    let jaw = oval(q,0.0,0.553,0.526,0.064,0.034,0.119)
     h = join(h,jaw,0.018)
-    cut(h,z_mouth(p),0.008)
+    // Fill the back of the open mouth behind the curled lips.
+    let inside = oval(q,0.0,0.578,0.519,0.045,0.036,0.071)
+    carve.low(cut(h,z_mouth(p),0.008),inside)
 }
 priv fn z_ruff(p: carve.V3) -> f32 {
     lock(p,carve.at3(0.0,0.4,0.2),carve.at3(0.0,0.29,0.235),0.09,0.05)
@@ -67,29 +87,29 @@ priv fn z_skin(p: carve.V3) -> f32 {
     with_eyes(b,p,Z_EYE)
 }
 impl carve.Shape for Zarah {
-    fn room(f: Self) -> (carve.V3,carve.V3) { (carve.at3(-0.34,-0.03,-0.66),carve.at3(0.34,1.02,0.66)) }
+    fn room(f: Self) -> (carve.V3,carve.V3) { (carve.at3(-0.34,-0.03,-0.66),carve.at3(0.34,1.02,0.74)) }
     fn grain(f: Self) -> f32 { 0.0042 }
     fn body(f: Self, point: carve.V3) -> f32 {
         let p = sym(point)
         let d = carve.low(z_skin(p),carve.low(z_strap(p).0,z_grip(p)))
-        carve.low(d,carve.low(nose(p,0.668,0.553,1.0),z_tongue(p)))
+        carve.low(d,carve.low(z_nose(p),z_tongue(p)))
     }
     fn dist(f: Self, point: carve.V3) -> f32 {
         let p = sym(point)
         let d = f.body(p)
         if z_skin(p) > d + 0.002 || in_eye(p,Z_EYE).length() < Z_EYE.r+0.004 { return d }
-        d + 0.002*hair(point,13u32)
+        d + 0.002*z_hair(point)
     }
     fn paint(f: Self, at: carve.Place) -> carve.Paint {
         let p = sym(at.p)
         let s: f32 = if at.p.x < 0.0 { -1.0 } else { 1.0 }
-        let strand = hair(at.p,13u32)
+        let strand = z_hair(at.p)
         let ink = carve.V3.srgb(34u8,29u8,38u8)
         let e = in_eye(p,Z_EYE)
         if e.length() < Z_EYE.r+0.0025 && opening(e,Z_EYE) < 0.003 { return eye_paint(e,Z_EYE.r,s) }
-        if nose(p,0.668,0.553,1.0) < 0.002 { return nose_paint(at) }
-        if z_tongue(p) < 0.002 { return carve.Paint { color:carve.blend(carve.V3.srgb(226u8,88u8,108u8),carve.V3.srgb(252u8,128u8,144u8),carve.ramp(0.0,0.006,p.x)).mul(0.6+0.4*at.open), rough:0.34 } }
-        if z_mouth(p) < 0.0075 && p.z < 0.6 { return carve.Paint { color:carve.V3.srgb(206u8,76u8,96u8), rough:0.5 } }
+        if z_nose(p) < 0.002 { return nose_paint(at) }
+        if z_tongue(p) < 0.0035 { return carve.Paint { color:carve.blend(carve.V3.srgb(226u8,88u8,108u8),carve.V3.srgb(252u8,128u8,144u8),carve.ramp(0.0,0.006,p.x)).mul(0.6+0.4*at.open), rough:0.34 } }
+        if z_mouth(p) < 0.01 { return carve.Paint { color:carve.V3.srgb(10u8,10u8,12u8), rough:0.65 } }
         if z_grip(p) < 0.002 { return carve.Paint { color:ink, rough:0.7 } }
         let strap = z_strap(p)
         if strap.0 < 0.003 {
@@ -118,10 +138,10 @@ impl carve.Shape for Zarah {
         // Dark eyeliner, softly drawn out below the inner corner as hers is.
         let rim = carve.ramp(0.0085,0.0035,opening(e,Z_EYE))*carve.ramp(Z_EYE.r+0.022,Z_EYE.r+0.008,e.length())
         c = carve.blend(c,ink,rim)
-        // Dark lips, and the freckles of her whiskers.
-        c = carve.blend(c,ink,carve.ramp(0.0105,0.009,z_mouth(p))*carve.ramp(0.41,0.44,p.z))
-        for w in [(0.05f32,0.622f32),(0.063,0.61),(0.05,0.606),(0.036,0.614)] {
-            if p.z > 0.47 { c = carve.blend(c,ink,0.75*carve.ramp(0.0042,0.0022,carve.at3(p.x-w.0,p.y-w.1,0.0).length())) }
+        // Keep the whisker freckles on the sloping pads.
+        let q = z_muzzle(p)
+        for w in [(0.05f32,0.638f32),(0.063,0.624),(0.05,0.618),(0.036,0.626)] {
+            if q.z > 0.57 { c = carve.blend(c,ink,0.75*carve.ramp(0.0042,0.0022,carve.at3(q.x-w.0,q.y-w.1,0.0).length())) }
         }
         if p.y < 0.012 && at.n.y < -0.6 { c = carve.V3.srgb(236u8,150u8,150u8) }
         furry(at,c,strand,0.1,0.86)
@@ -130,5 +150,5 @@ impl carve.Shape for Zarah {
     fn bones(f: Self) -> Vec<carve.Bone> { skeleton((0.15,0.88,0.26),(0.26,0.76,0.34),0.03) }
     fn clips(f: Self) -> Vec<carve.Clip> { motions() }
     fn pose(f: Self, clip: str, joint: str, t: f32) -> carve.Pose { motion(clip,joint,t,false) }
-    fn finer(f: Self, p: carve.V3) -> f32 { if p.z > 0.24 && p.y > 0.53 { 2.2 } else { 1.0 } }
+    fn finer(f: Self, p: carve.V3) -> f32 { if p.z > 0.24 && p.y > 0.45 { 2.2 } else { 1.0 } }
 }
