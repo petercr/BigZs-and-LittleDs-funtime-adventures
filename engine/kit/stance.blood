@@ -1,0 +1,117 @@
+/// Change the walker's size before walking.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub enum Posture { Stand, Crouch, Crawl, Squeeze }
+
+@derive(Copy, Eq, Show)
+pub struct Stance {
+    pub now: Posture = .Stand
+    pub stand_radius: f32 = 0.4
+    pub crouch_radius: f32 = 0.34
+    pub crawl_radius: f32 = 0.24
+    pub squeeze_radius: f32 = 0.2
+    pub stand_high: f32 = 1.62
+    pub crouch_high: f32 = 1.05
+    pub crawl_high: f32 = 0.55
+    pub squeeze_high: f32 = 1.52
+    pub crouch_scale: f32 = 0.6
+    pub crawl_scale: f32 = 0.35
+    pub squeeze_scale: f32 = 0.3
+    pub blocked: bool = false
+}
+
+pub fn stance() -> Stance { Stance {} }
+
+priv fn Stance.radius_of(s: Stance, p: Posture) -> f32 {
+    let r = match p {
+        .Stand => s.stand_radius
+        .Crouch => s.crouch_radius
+        .Crawl => s.crawl_radius
+        .Squeeze => s.squeeze_radius
+    }
+    if r.is_finite() { r.clamp(0.05, 100.0) } else { 0.05 }
+}
+
+priv fn Stance.high_of(s: Stance, p: Posture) -> f32 {
+    let h = match p {
+        .Stand => s.stand_high
+        .Crouch => s.crouch_high
+        .Crawl => s.crawl_high
+        .Squeeze => s.squeeze_high
+    }
+    let least = 2.0 * s.radius_of(p)
+    if h.is_finite() { h.clamp(least, 1000.0) } else { least }
+}
+
+priv fn Stance.scale_of(s: Stance, p: Posture) -> f32 {
+    let scale = match p {
+        .Stand => 1.0f32
+        .Crouch => s.crouch_scale
+        .Crawl => s.crawl_scale
+        .Squeeze => s.squeeze_scale
+    }
+    if scale.is_finite() { scale.clamp(0.0, 2.0) } else { 0.0 }
+}
+
+pub fn Stance.eye_high(s: Stance) -> f32 { s.high_of(s.now) }
+
+pub fn Stance.fits(s: Stance, hero: Walker, want: Posture, solids: [Solid]) -> bool {
+    s.fits_on(hero, want, solids, EmptyGround {})
+}
+
+pub fn Stance.fits_on<G: Ground>(s: Stance, hero: Walker, want: Posture, solids: [Solid], land: G) -> bool {
+    s.room(hero, want, solids, land).is_some()
+}
+
+// Widening next to a wall or on a slope can put the new ball a little inside it.
+// Use the walker's own way out, but never move farther than the growth allows.
+priv fn Stance.room<G: Ground>(s: Stance, hero: Walker, want: Posture, solids: [Solid], land: G) -> Option<Vec3> {
+    let (r, high) = (s.radius_of(want), s.high_of(want))
+    // the hero as they are: a game may have given them a size of its own
+    let growth = r - hero.radius
+    if growth <= 0.0 && high <= s.eye_high() { return .Some(hero.at) }
+    let start = hero.at.plus(UP.times(r))
+    if !start.is_finite() { return .None }
+    // A wider ball has its middle higher up. On the way there may be a thin roof.
+    if growth > 0.0 {
+        let lift = ray(hero.at.plus(UP.times(hero.radius)), UP)
+        if lift.first_ball(hero.radius, solids, growth).is_some() || on_ground_ray(land, lift, hero.radius, growth).is_some() { return .None }
+    }
+    let base = if growth > 0.0 { slide_on(start, r, Vec3 {}, Vec3 {}, solids, land).middle } else { start }
+    if !base.is_finite() || base.far_from(start) > 2.0 * growth.max(0.0) + 0.0005 { return .None }
+    for solid in solids {
+        if solid.push_out(base, r) is .Some(push) && push.deep > 0.0005 { return .None }
+    }
+    let up = ray(base, UP)
+    let overlap = GroundQuery { r: up, radius: r, limit: 0.0, overlap: true }
+    land.trace(mut overlap)
+    if overlap.best.is_some() { return .None }
+    let rise = high - 2.0 * r
+    if rise > 0.001 && (up.first_ball(r, solids, rise).is_some() || on_ground_ray(land, up, r, rise).is_some()) { return .None }
+    .Some(hero.at.plus(base.minus(start)))
+}
+
+priv fn Stance.take(mut s: Stance, mut hero: Walker, now: Posture, at: Vec3) {
+    hero.at = at
+    s.now = now
+    hero.radius = s.radius_of(now)
+}
+
+/// Returns the speed multiplier for the posture the walker actually reached.
+pub fn Stance.step(mut s: Stance, mut hero: Walker, want: Posture, solids: [Solid]) -> f32 {
+    s.step_on(mut hero, want, solids, EmptyGround {})
+}
+
+pub fn Stance.step_on<G: Ground>(mut s: Stance, mut hero: Walker, want: Posture, solids: [Solid], land: G) -> f32 {
+    if s.room(hero, want, solids, land) is .Some(at) {
+        s.take(mut hero, want, at)
+        s.blocked = false
+    } else {
+        if want == .Stand && s.now == .Crawl {
+            if s.room(hero, .Crouch, solids, land) is .Some(at) { s.take(mut hero, .Crouch, at) }
+        }
+        s.blocked = true
+    }
+    s.scale_of(s.now)
+}

@@ -1,0 +1,148 @@
+/// Ordered action sequences and timed prompts. Drawing the key and the bar, and what win or loss does, stay the game's.
+///
+///     // in `start`: detect a 6-input secret sequence within 30 steps between presses
+///     let secret = kit.combo([UP, UP, DOWN, DOWN, LEFT, RIGHT], 30)
+///     // struggle escape: mash `USE` (or hold `USE` when `hold_ok: true`) before 180 steps run out
+///     let grab = kit.struggle(USE, 180, 0.14, 0.25, true)
+///
+///     // in `step`:
+///     if g.secret.step(i) { g.god_mode = !g.god_mode }
+///     if g.grabbed {
+///         match g.grab.step(i) {
+///             .Won => { g.grabbed = false ; g.push_enemy_away() }
+///             .Lost => { g.grabbed = false ; g.take_damage(30.0) }
+///             .Active => {}
+///         }
+///     }
+namespace kit
+
+/// Action indices the combo and prompt matchers accept. `Input` has 32 bits; a shift of 24 or more still traps.
+priv const PROMPT_ACTIONS: u32 = 24
+
+@derive(Copy, Eq, Show)
+pub enum PromptState { Active, Won, Lost }
+
+/// Watches `Input` for an ordered sequence of action indices (`0..23`) with at most
+/// `gap` steps between consecutive presses.
+@derive(Eq, Show)
+pub struct Combo {
+    priv pattern: Vec<u32>
+    priv gap: u32
+    priv at: u64 = 0
+    priv since: u32 = 0
+}
+
+pub fn combo(pattern: [u32], gap_steps: u32) -> Combo {
+    let kept: Vec<u32> = []
+    for a in pattern {
+        if a < PROMPT_ACTIONS { kept.push(a) }
+    }
+    Combo { pattern: kept, gap: gap_steps }
+}
+
+priv fn newly_held(i: Input) -> u32 { i.now.held & (i.before ^ std.u32.MAX) }
+
+priv fn only_action(newly: u32, action: u32) -> bool {
+    action < PROMPT_ACTIONS && newly == (1u32 << action)
+}
+
+/// Returns `true` on the exact step the final action in `pattern` is newly pressed,
+/// then resets so the sequence can be entered again. Pressing a wrong action resets progress
+/// (unless it matches `pattern[0]`, which immediately starts a fresh attempt at index 1).
+pub fn Combo.step(mut c: Combo, i: Input) -> bool {
+    if c.pattern.is_empty() { return false }
+    let newly = newly_held(i)
+    if c.at > 0 {
+        if c.since < std.u32.MAX { c.since += 1 }
+        if c.since > c.gap { c.at = 0 ; c.since = 0 }
+    }
+    if newly == 0 { return false }
+    if only_action(newly, c.pattern[c.at]) {
+        c.at += 1
+        c.since = 0
+        if c.at == c.pattern.len() {
+            c.at = 0
+            return true
+        }
+        return false
+    }
+    c.since = 0
+    c.at = if only_action(newly, c.pattern[0]) { 1 } else { 0 }
+    false
+}
+
+pub fn Combo.reset(mut c: Combo) {
+    c.at = 0
+    c.since = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum PromptKind {
+    /// Press `action` once within `limit_steps`; wrong press fails if `strict` is true.
+    Press { action: u32, strict: bool }
+    /// Repeatedly press `action` (each press adds `gain`), fighting `decay_per_sec`, to reach `1.0`.
+    /// When `hold_ok` is true, holding `action` fills steadily at `hold_rate` per second as an
+    /// accessibility alternative for players who cannot rapid-mash.
+    Struggle { action: u32, gain: f32, decay_per_sec: f32, hold_ok: bool, hold_rate: f32 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Prompt {
+    pub kind: PromptKind
+    pub limit_steps: u32
+    pub elapsed: u32 = 0
+    pub progress: f32 = 0.0
+    pub state: PromptState = PromptState.Active
+}
+
+pub fn press_prompt(action: u32, limit_steps: u32, strict: bool) -> Prompt {
+    Prompt { kind: PromptKind.Press { action, strict }, limit_steps }
+}
+
+pub fn struggle(action: u32, limit_steps: u32, gain: f32, decay_per_sec: f32, hold_ok: bool) -> Prompt {
+    Prompt { kind: PromptKind.Struggle { action, gain, decay_per_sec, hold_ok, hold_rate: 0.65 }, limit_steps }
+}
+
+priv fn sane_share(x: f32) -> f32 { if x.is_finite() && x >= 0.0 { x } else { 0.0 } }
+
+pub fn Prompt.step(mut p: Prompt, i: Input) -> PromptState {
+    if p.state != PromptState.Active { return p.state }
+    if p.elapsed < std.u32.MAX { p.elapsed += 1 }
+    match p.kind {
+        .Press { action, strict } => {
+            if action < PROMPT_ACTIONS && i.pressed(action) {
+                p.progress = 1.0
+                p.state = .Won
+            } else if strict && newly_held(i) != 0 {
+                p.state = .Lost
+            } else if p.elapsed >= p.limit_steps {
+                p.state = .Lost
+            }
+        }
+        .Struggle { action, gain, decay_per_sec, hold_ok, hold_rate } => {
+            let gain = sane_share(gain)
+            let decay = sane_share(decay_per_sec)
+            let hold = sane_share(hold_rate)
+            p.progress = sane_share(p.progress) - decay * STEP
+            if action < PROMPT_ACTIONS && i.pressed(action) {
+                p.progress += gain
+            } else if hold_ok && action < PROMPT_ACTIONS && i.holds(action) {
+                p.progress += hold * STEP
+            }
+            p.progress = p.progress.clamp(0.0, 1.0)
+            if p.progress >= 1.0 {
+                p.state = .Won
+            } else if p.elapsed >= p.limit_steps {
+                p.state = .Lost
+            }
+        }
+    }
+    p.state
+}
+
+/// Remaining time share in `0.0..1.0`, for `p.words.bar`.
+pub fn Prompt.time_left(p: Prompt) -> f32 {
+    if p.limit_steps == 0 { return 0.0 }
+    let left = 1.0 - p.elapsed.to_f32() / p.limit_steps.to_f32()
+    if left.is_finite() { left.clamp(0.0, 1.0) } else { 0.0 }
+}

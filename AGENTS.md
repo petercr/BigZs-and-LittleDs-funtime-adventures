@@ -4,7 +4,7 @@ This is an **ORC BLOOD** game written in pure **Blood 0.0.26** (`caps: []`, sing
 
 Start in `game/game.blood` with `impl kit.Game for Play`, read `engine/kit/README.md`, and leave `game/web.blood` untouched.
 
-Read one file at a time. Many agents' tools show only the beginning of a long output, and several files in one `cat` are soon too long. Every guide in `engine/docs/` and `engine/kit/README.md` fits by itself; read a file above 30 KB, such as `engine/plain/shader.blood`, in parts (`wc -c` shows the size).
+Read one file at a time. Many agents' tools show only the beginning of a long output, and several files in one `cat` are soon too long. `engine/kit/README.md` is long: `grep -n '^## ' engine/kit/README.md` shows its parts, read the one you need. Read every other file above 30 KB, such as `engine/docs/models.md`, in parts too (`wc -c` shows the size).
 
 ## Commands
 
@@ -16,15 +16,19 @@ orc check [--quick | --tests] [--json]   # full check, --quick (types and rules,
 orc see [play] [--strip 12] [--at 7.6s]  # shot, strip, or --film, from that time on -> .orc/see/; --no-words, --json
 orc see --from 0,20,30 --to 0,0,0        # free camera shot (never changes game numbers)
 orc see win --at 3s --at 16s --from eyes --from 26,16,22 --to 0,1,-6   # several moments and cameras: ONE run, one browser start; review a scene like this
+orc see win --at 9s --match ../target.jpg  # how far the mood is from a photo or film picture that the person likes, in numbers, and which setting moves it (engine/docs/looks.md, "A target look")
 orc see win --film --for 5s --level low  # a film; says how long it takes, and what is there stays playable when it is ended early
+orc sense [win] [--at 6s] [--map] [--find NAME]  # in words, without a browser: what the player has before them, how far, which way, behind what, in which state
+orc sense walk --do "look round" --do "go birch" --do "open cellar door"  # goes on with the player's own keys, says what changed, and writes it down as plays/walk.play
 orc play win [--watch ship.x,sound.pass] # run plays/win.play, check expects, watch numbers and how often a sound began
 orc play --auto [--write FILE] [--json]  # drive the game via auto(); optionally record a play
 orc make NAME [--draft]                  # models/NAME.blood, a shape as formulas -> assets/NAME.glb, and orc model on it; never on a stranger's game; engine/docs/models.md
-orc move NAME --onto FILE.glb            # models/NAME.blood onto an existing rigged FILE.glb -> assets/NAME.glb, never overwrites FILE.glb; never on a stranger's game
+orc move NAME --onto FILE.glb            # models/NAME.blood onto an existing FILE.glb, rigged or still -> assets/NAME.glb, never overwrites FILE.glb; never on a stranger's game
 orc model FILE.glb [--json]              # is this model or figure fit: its measures, clips, joints; a sheet from eight sides and one of its clips -> .orc/see/
 orc speed win --at 5s --at 40s           # real graphics card speed and processor share (ask the person first; never on a stranger's game)
 orc sound [hit] [--json]                 # measure the game's sounds; with a name also .png and .wav in .orc/sound/
 orc open [--no-browser]                  # for a person: play it in one's own browser, Ctrl+C ends it
+orc talk [key GATEWAY | try | limit N]   # who speaks for the people in the game; a real voice needs a person's own key, and their yes, which you ask for and never give (engine/kit/README.md, "People who talk")
 orc publish [--one-file]                 # the finished game: publish/ for a web host, or all of it in one publish.html that opens by a double click
 orc upgrade [--yes]                      # bring a newer engine into this game: shows first what changes and what you have to change; --yes does it, checks, and goes back if that fails
 orc blood guide list                     # list Blood's built-in guide topics (std, language, traps, ...)
@@ -75,6 +79,7 @@ Plain shapes are for finding out whether the game plays well. Before anybody els
 - `models/` — with clang: one `NAME.blood` for each model of `orc make`, a figure's movements in it. No part of the game. `orc make` runs them as a program: not in a game that you don't trust.
 - `art/` — without clang: one `NAME.mjs` for each model, which writes `assets/NAME.glb` with `engine/art/sculpt.mjs`; also a safe place to keep downloaded source files for `orc move` separate from generated game assets (for example `art/source/Fox.glb` -> `assets/fox.glb`).
 - `assets/` — files loaded by the game.
+- `talk/` — for people who talk with a real voice: `settings.json` and a card for each person. With your written lines alone, or the pretended voice, a game needs neither. Never a key.
 - `plays/` — deterministic `.play` scripts, and `kept.json`, orc's list of those that passed.
 - `CREDITS.md` — who made the game, and whose each file in `assets/` is; `orc publish` asks for it.
 - `CLAUDE.md`, `GEMINI.md` — only lead to this file.

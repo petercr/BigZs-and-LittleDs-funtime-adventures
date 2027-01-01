@@ -71,6 +71,10 @@ pub struct Shot {
     pub ease_ends: bool = false
     /// Keep the last pose when the shot finishes instead of handing back, until `skip` or `clear`.
     pub hold: bool = false
+    /// How far the player may turn from the shot in radians. Zero keeps that axis still. More than half a turn aside
+    /// or 1.5 up and down counts as that.
+    pub look_yaw_limit: f32 = 0.0
+    pub look_tilt_limit: f32 = 0.0
 }
 
 /// A still shot that cuts in and holds for `long` steps. Set `.out` or `.glide_in` on the result if desired.
@@ -361,13 +365,25 @@ pub struct Shots {
     priv now: Camera = Camera { at: Vec3 {} }
     priv owned: bool = false
     priv handoff_step: bool = false
+    priv look: Vec3 = Vec3 {}
+    priv prev_look: Vec3 = Vec3 {}
+    priv chasing: bool = false
+    /// Chased since the last step: the target is still being followed.
+    priv chased: bool = false
 }
 
 pub fn shots() -> Shots { Shots {} }
 
 /// Replaces any active or queued shots with `list`.
 pub fn Shots.play(mut s: Shots, list: [Shot]) {
+    s.chasing = false
     let shown: Vec<Shot> = [shot_clean(sh) for sh in list if !sh.keys.is_empty()]
+    // the last step of a hand-back is over once something new plays
+    if s.handoff_step { s.prev_look = Vec3 {} }
+    if !s.enabled || shown.is_empty() || shown[0].glide_in == 0 {
+        s.look = Vec3 {}
+        s.prev_look = Vec3 {}
+    }
     if s.glide_len > 0 && s.has_last {
         let (last_w, last_a) = (s.last_world, s.last_anchor)
         s.remember(last_w, last_a)
@@ -398,6 +414,11 @@ pub fn Shots.push(mut s: Shots, shot: Shot) {
 /// Ends the active shot and drops everything queued, gliding back to the game's camera over `out` steps (0 = cut).
 pub fn Shots.skip(mut s: Shots, out: u32) {
     s.queue.clear()
+    if out == 0 {
+        s.chasing = false
+        s.look = Vec3 {}
+        s.prev_look = Vec3 {}
+    }
     if s.current.is_some() {
         s.current = .None
         s.held_end = false
@@ -424,6 +445,9 @@ pub fn Shots.skip(mut s: Shots, out: u32) {
 
 /// Forgets every shot and glide immediately (new round or reset).
 pub fn Shots.clear(mut s: Shots) {
+    s.chasing = false
+    s.look = Vec3 {}
+    s.prev_look = Vec3 {}
     s.current = .None
     s.queue.clear()
     s.drawn = false
@@ -482,6 +506,11 @@ priv fn Shots.pop_next(mut s: Shots) -> Option<Shot> {
 /// `anchor`: moving subject position (or `Vec3 {}` when world-fixed) so hand-back glides with the subject.
 /// Returns true while a shot or hand-back glide owns the camera.
 pub fn Shots.step(mut s: Shots, game_cam: Camera, anchor: Vec3) -> bool {
+    if s.look != (Vec3 {}) || s.prev_look != (Vec3 {}) { return s.step_looking(game_cam, anchor, 0.0, 0.0) }
+    s.advance(game_cam, anchor)
+}
+
+priv fn Shots.advance(mut s: Shots, game_cam: Camera, anchor: Vec3) -> bool {
     if !s.enabled { s.clear() }
     s.handoff_step = false
 
@@ -494,9 +523,12 @@ pub fn Shots.step(mut s: Shots, game_cam: Camera, anchor: Vec3) -> bool {
                 s.current = .Some(n)
                 s.drawn = false
                 s.held_end = false
-            } else if done_hold {
+                s.chasing = false
+            } else if done_hold && (s.chased || !s.chasing) {
                 s.held_end = true
             } else {
+                // a shot that is over, or a target that nobody follows any more
+                s.held_end = false
                 s.current = .None
                 s.orbit_sign = 0.0
                 s.glide = 0
@@ -505,6 +537,8 @@ pub fn Shots.step(mut s: Shots, game_cam: Camera, anchor: Vec3) -> bool {
             }
         }
     }
+
+    s.chased = false
 
     let active_sh: Option<Shot> = if s.current is .Some(sh) { .Some(sh.clone()) } else { .None }
     if active_sh is .Some(sh) {
@@ -560,6 +594,12 @@ pub fn Shots.step(mut s: Shots, game_cam: Camera, anchor: Vec3) -> bool {
     }
 
     if s.glide_len > 0 {
+        // A chase has no game anchor until the first step of its return.
+        if s.chasing {
+            s.chasing = false
+            let last = s.last_world
+            s.remember(last, anchor)
+        }
         s.before = s.now
         s.glide += 1
         let w = soft(0.0, 1.0, s.glide.to_f32() / s.glide_len.to_f32())
@@ -591,10 +631,84 @@ pub fn Shots.step(mut s: Shots, game_cam: Camera, anchor: Vec3) -> bool {
     false
 }
 
+priv fn shot_look(value: f32, delta: f32, limit: f32, most: f32, steps: u32) -> f32 {
+    let bound = if limit.is_finite() { limit.clamp(0.0, most) } else { 0.0 }
+    let add = if delta.is_finite() { delta } else { 0.0 }
+    let target = (value + add).clamp(-bound, bound)
+    // The previous shot may have let the player look farther than this one.
+    if steps > 1 && value.abs() > bound { value + (target - value) / steps.to_f32() } else { target }
+}
+
+/// As step, with this step's look to the right and up, in radians.
+pub fn Shots.step_looking(mut s: Shots, game_cam: Camera, anchor: Vec3, look_x: f32, look_y: f32) -> bool {
+    s.prev_look = s.look
+    let active = s.advance(game_cam, anchor)
+    if s.current is .Some(sh) {
+        if s.t == 1 && !s.held_end && sh.glide_in == 0 { s.prev_look = Vec3 {} }
+        let left = sh.long - s.t
+        if sh.land > 0 && left < sh.land {
+            s.look = s.prev_look.times(left.to_f32() / (left.to_f32() + 1.0))
+        } else {
+            let steps = if s.t < sh.glide_in { sh.glide_in - s.t + 1 } else { 1 }
+            s.look = vec3(shot_look(s.prev_look.x, -look_x, sh.look_yaw_limit, std.f32.PI, steps),
+                shot_look(s.prev_look.y, look_y, sh.look_tilt_limit, 1.5, steps), 0.0)
+        }
+    } else if s.gliding() {
+        let left = s.left().to_f32()
+        s.look = s.prev_look.times(left / (left + 1.0))
+    } else {
+        s.look = Vec3 {}
+        if !s.handoff_step { s.prev_look = Vec3 {} }
+    }
+    active
+}
+
+/// Call instead of step while the subject is moving. When it is over go on with step: the camera glides back to the game
+/// over `land_steps` (0 = cut). `skip` does so at once, over as many steps as it is given.
+pub fn Shots.chase(mut s: Shots, name: str, eye: Vec3, target: Vec3, lens: f32, land_steps: u32) {
+    if !s.enabled { s.clear() ; return }
+    if !eye.is_finite() || !target.is_finite() || !lens.is_finite() { return }
+    let again = s.chasing && s.current.is_some() && s.name() == name
+    let sh = Shot { hold: true, out: land_steps, ..shot_cut(name, eye, target, lens, 1) }
+    if !again { s.play([sh.clone()]) } else { s.current = .Some(sh.clone()) }
+    let pose = shot_eval(sh, 0.0)
+    let now = pose.camera()
+    s.before = if again { s.now } else { now }
+    s.now = now
+    s.t = 1
+    s.owned = true
+    s.drawn = true
+    s.held_end = true
+    s.chasing = true
+    s.chased = true
+    // the game's camera isn't told here, and the one from before the chase is old
+    s.last_game = .None
+    s.remember(pose, Vec3 {})
+}
+
 /// The camera to assign to `p.camera` in `draw`. Returns `game_cam` unchanged when no shot or hand-back is active.
 /// `calm` is `p.calm`: for a player who wants less motion each shot stands still where it would end, and every glide is a cut.
 /// The steps don't change.
 pub fn Shots.seen(s: Shots, game_cam: Camera, between: f32, calm: bool) -> Camera {
+    let c = s.frame(game_cam, between, calm)
+    if s.look == (Vec3 {}) && s.prev_look == (Vec3 {}) { return c }
+    if calm && s.current.is_none() { return c }
+    let k = if calm || !between.is_finite() { 1.0 } else { between.clamp(0.0, 1.0) }
+    let offset = s.prev_look.mix(s.look, k)
+    if offset == (Vec3 {}) { return c }
+    let yaw = turn_about(c.up, offset.x)
+    let turn = yaw.then(turn_about(yaw.apply(c.right()), offset.y))
+    let ahead = turn.apply(c.ahead)
+    // Whoever looks aside from a camera that looks down keeps a level horizon, or the roll that the shot has.
+    let up = if shot_roll_of(c.ahead, c.up).is_some() && ahead.cross(UP).length() >= 0.01 {
+        shot_mix_up(c.ahead, c.up, c.ahead, c.up, ahead, 0.0)
+    } else {
+        turn.apply(c.up)
+    }
+    Camera { ahead, up, ..c }
+}
+
+priv fn Shots.frame(s: Shots, game_cam: Camera, between: f32, calm: bool) -> Camera {
     if calm { return if s.current is .Some(sh) { shot_eval(sh, sh.long.to_f32()).camera() } else { game_cam } }
     let k = if between.is_finite() { between.clamp(0.0, 1.0) } else { 1.0 }
     if s.owned || s.handoff_step {

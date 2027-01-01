@@ -1,4 +1,4 @@
-/// Seeing, hearing and remembering, for whoever looks for somebody.
+/// Seeing, hearing and remembering, for whoever in the game looks for somebody. (What things say of themselves to agents and tests is senses.blood.)
 ///
 ///     let eyes = kit.Eyes { far: 15.0 }                        // 110 degrees wide
 ///     let seen = eyes.sees(guard.at, guard.yaw, kit.prey(hero.at), level)
@@ -14,6 +14,8 @@ namespace kit
 pub struct Prey {
     pub at: Vec3
     pub high: f32 = 1.7
+    /// Multiplies both sight distances. Zero hides completely, two doubles them.
+    pub seen_scale: f32 = 1.0
 }
 pub fn prey(at: Vec3) -> Prey { Prey { at } }
 
@@ -32,16 +34,35 @@ pub struct Eyes {
 /// Whether they see somebody from here: near enough, inside the view, and its head or its middle not behind a solid.
 /// `at` are the feet, `yaw` is where it looks. The view is judged from above, so nobody hides by standing higher.
 pub fn Eyes.sees(e: Eyes, at: Vec3, yaw: f32, who: Prey, solids: [Solid]) -> bool {
+    if !who.seen_scale.is_finite() || who.seen_scale <= 0.0 { return false }
+    let scale = who.seen_scale.min(2.0)
     let to = who.at.minus(at)
-    if !(to.length() <= e.far) { return false }
+    if !(to.length() <= e.far * scale) { return false }
     let flat = to.level()
-    if !(flat.length() <= e.close) {
+    if !(flat.length() <= e.close * scale) {
         // asked so that a number that is none sees nobody
         if !yaw.is_finite() || !(e.wide > 0.0) { return false }
         if e.wide < std.f32.TAU && !(flat.unit().dot(way_of(yaw, 0.0)) >= (e.wide * 0.5).cos()) { return false }
     }
     let from = at.plus(UP.times(e.high))
     can_see(from, who.at.plus(UP.times(who.high * 0.9)), solids) || can_see(from, who.at.plus(UP.times(who.high * 0.5)), solids)
+}
+
+/// Light for game rules, from 0 to 1. Use the lamps in the game, independent of picture quality.
+pub fn lit_at(at: Vec3, ambient: f32, lamps: [Lamp], solids: [Solid]) -> f32 {
+    if !at.is_finite() { return 0.0 }
+    let light = if ambient.is_finite() { ambient.clamp(0.0, 1.0) } else { 0.0 }
+    for lamp in lamps {
+        if light >= 1.0 { return 1.0 }
+        if !lamp.at.is_finite() || !lamp.reach.is_finite() || lamp.reach <= 0.0 { continue }
+        if !lamp.bright.is_finite() || lamp.bright <= 0.0 { continue }
+        let d = at.far_from(lamp.at)
+        if d >= lamp.reach || (lamp.casts && !can_see(lamp.at, at, solids)) { continue }
+        let edge = d / lamp.reach
+        let fall = d / 2.5
+        light += lamp.bright / (lamp.bright + fall * fall) * (1.0 - edge * edge)
+    }
+    light.min(1.0)
 }
 
 /// A noise of this step: a step on gravel, a stone that falls, a shot.

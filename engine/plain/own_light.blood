@@ -1,0 +1,57 @@
+namespace plain
+
+/// Painted light has shaders of its own, so there are two sets of whatever has light in it: the usual one and the painted one. The opening makes
+/// only the one that the game's first picture asks for. A game that never asks for the other has nothing of it on the card.
+struct OwnLight {
+    /// Whether this picture has painted light.
+    on: bool = false
+    /// Whether the set made at the opening is the painted one.
+    first: bool = false
+    /// Whether the other set is asked for, too. The first picture that wants it does that, and it stays. The page makes it beside the game and draws
+    /// with the first one until all of it is there, so no picture waits. What comes later still, such as the first tree with seasons, is made in
+    /// the same way and stands in the first light for that moment, while the rest is in the other already.
+    both: bool = false
+    /// While the other set is made: `shader` and `pipeline` then make only what has light in it.
+    again: bool = false
+    shaders: Vec<u32> = []
+    pipelines: Vec<u32> = []
+}
+/// So much higher is the number of a shader or a pipeline with painted light.
+const OWN_LIGHT: u32 = 90000
+priv const USUAL: str = "const BRUSH = false;"
+
+/// Whoever writes a shader or a pipeline that may have light in it goes through these two, in a function that can be run again.
+fn Painter.shader(mut p: Painter, id: u32, text: str) {
+    let again = p.own_light.again
+    if !text.contains(USUAL) { if !again { p.out.shader(id, text) } ; return }
+    if !again { p.own_light.shaders.push(id) }
+    let painted = p.own_light.first != again
+    // the page reads this line (cli/web/host.js): made beside the game, and until then drawn with the pipeline whose number is so far from its own
+    let beside = if !again { "" } else if painted { "// beside: -$OWN_LIGHT\n" } else { "// beside: +$OWN_LIGHT\n" }
+    if painted { p.out.shader(OWN_LIGHT + id, "$beside${text.replace(USUAL, "const BRUSH = true;")}") } else { p.out.shader(id, "$beside$text") }
+}
+fn Painter.pipeline(mut p: Painter, id: u32, spec: render.Pipeline) {
+    let again = p.own_light.again
+    if !p.own_light.shaders.contains(spec.shader) { if !again { p.out.pipeline(id, spec) } ; return }
+    if !again { p.own_light.pipelines.push(id) }
+    if p.own_light.first == again { p.out.pipeline(id, spec) ; return }
+    let own = spec.clone()
+    own.shader += OWN_LIGHT
+    p.out.pipeline(OWN_LIGHT + id, own)
+}
+/// The pipeline that this picture's light needs in place of the usual one.
+fn Painter.lit_by(p: Painter, id: u32) -> u32 { if p.own_light.on && p.own_light.pipelines.contains(id) { OWN_LIGHT + id } else { id } }
+
+/// Before the first pass of a picture.
+fn choose_light<G: kit.Game, O: Others>(mut p: Painter, others: O, on: bool) {
+    p.own_light.on = on
+    if on == p.own_light.first || p.own_light.both { return }
+    p.own_light.both = true
+    p.own_light.again = true
+    p.light_pipelines()
+    if p.seasons { p.leaf_pipelines() }
+    if G.harms() { p.make_harms(p.harm_room.made) }
+    if G.decals() && p.decal_room { p.decal_pipelines() }
+    others.pipelines(mut p)
+    p.own_light.again = false
+}

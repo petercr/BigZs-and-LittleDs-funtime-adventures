@@ -27,7 +27,7 @@ fn Block.goes(b: Block, from: kit.Vec3, way: kit.Vec3) -> f32 { from.dot(way) + 
 @derive(Copy)
 struct Bound { way: kit.Vec3, off: f32 }
 /// A look: from where, and its sides, which count from there.
-struct Sight { eye: kit.Vec3, bounds: Vec<Bound>, floor: Option<f32> = .None }
+struct Sight { eye: kit.Vec3, bounds: Vec<Bound>, floor: Option<f32> = .None, figures: u32 = FIGURE_MIRROR_GROUP }
 
 /// `m`: the matrix that the card gets for places seen from `eye`. It has no far end, so there are five sides.
 fn sight_of(m: [f32; 16], eye: kit.Vec3) -> Sight {

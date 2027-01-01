@@ -1,0 +1,29 @@
+/// What has happened to a thing since it was made: burnt, wet, frozen. A few numbers that the game changes as it likes; the look comes
+/// from the engine and needs no picture, on every model. When and where it burns or rains stays the game's business.
+/// A game that uses it says so in `impl kit.Game`, or its shaders aren't there:
+///
+///     fn harms() -> bool { true }
+///     p.add(kit.Thing { shape: .Model(0), at, harm: kit.Harm { burnt: g.burnt, embers: g.embers, from: kit.vec3(0.0, -0.5, 0.0), reach: 1.1 } })
+namespace kit
+
+/// All 0 is a thing as it was made, and costs nothing.
+@derive(Copy, Eq, Show)
+pub struct Harm {
+    /// 0 sound, 0.3 brown and sooty where the fire was, 1 charcoal as far as `reach`. Metal and stone only get black.
+    pub burnt: f32 = 0.0
+    /// How much of what is burnt still glows: 1 fresh from the fire, 0 out. It lights nothing around it; a `kit.Lamp` beside it does.
+    pub embers: f32 = 0.0
+    /// 0 dry, 0.4 drops and dark spots, 1 streaming.
+    pub wet: f32 = 0.0
+    /// 0 none, 0.4 a breath of white on metal and edges, 1 thick rime.
+    pub frost: f32 = 0.0
+    /// Where the fire began, metres from its middle in its own axes, and how far it gets. A `reach` of 0: everywhere at once.
+    pub from: Vec3 = Vec3 {}
+    pub reach: f32 = 0.0
+}
+/// Whether all its numbers are numbers.
+pub fn Harm.is_finite(w: Harm) -> bool {
+    w.burnt.is_finite() && w.embers.is_finite() && w.wet.is_finite() && w.frost.is_finite() && w.from.is_finite() && w.reach.is_finite()
+}
+/// Whether there is anything to see of it. One that holds no number counts, so that somebody is told of it.
+pub fn Harm.shows(w: Harm) -> bool { !w.is_finite() || w.burnt > 0.0 || w.wet > 0.0 || w.frost > 0.0 }

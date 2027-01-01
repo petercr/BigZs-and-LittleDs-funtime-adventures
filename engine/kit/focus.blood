@@ -1,0 +1,172 @@
+/// Which thing is meant, when the player presses the key: the one they look at, in reach, with nothing in between. The key, the hint on the
+/// screen and `orc sense` all ask this one, so none of them can say what another doesn't do. kit/README.md, "Doors, things to take, people".
+///
+///     // the one list of what is here, and what one can do with it now
+///     fn Play.things(g: Play) -> Vec<kit.Sensed> { [g.door.sensed("cellar door", USE, g.has_key)] }
+///     // in `step`, first: what the last picture promised is what the key does
+///     match g.focus.deed(i) {
+///         .Does(d) => if d.name == "cellar door" { let _ = g.door.use_by(g.hero.at, g.has_key) }
+///         .Lacks(d) => g.note = d.lacks
+///         .Nothing => {}
+///     }
+///     // in `step`, last, when everything has moved, and at the end of `start` and `load`
+///     g.focus.look(g.things(), g.hero.at, g.eye.ray(), g.level)
+///     // in `draw`: place and words from here, the look is the game's own
+///     if g.focus.on() is .Some(m) { p.label(m.at, 4.0, WHITE, m.words(24)) }
+///     // in `senses`
+///     s.all(g.things(), g.focus)
+namespace kit
+
+/// The chosen one stays until another is so much nearer to the middle of the view, and so much further out of view or reach than others may be
+/// when they are chosen: or the hint would tremble between two.
+priv const FIRM: f32 = 0.0872665      // 5 degrees
+priv const FIRM_FAR: f32 = 0.1
+
+@derive(Eq, Show)
+pub struct Focus {
+    /// So far beside the middle of the view a thing may be, radians. A phone held upright shows only some 18 degrees to each side.
+    pub wide: f32 = 0.6108652
+    /// For a hero who is seen from outside: only the side counts, not up and down.
+    pub flat: bool = false
+    priv chosen: Option<Meant> = .None
+    /// What one could turn to from here, and how far it is.
+    priv around: Vec<(str, f32)> = []
+    /// Whether the last `look` could look at all. Until then nobody knows what is in reach.
+    priv looked: bool = false
+}
+pub fn focus() -> Focus { Focus {} }
+/// Narrower or wider than 35 degrees, in radians: `kit.focus().within(kit.degrees(15.0))`.
+pub fn Focus.within(move f: Focus, wide: f32) -> Focus { f.wide = wide ; f }
+/// For a hero who is seen from outside: see `flat`.
+pub fn Focus.from_outside(move f: Focus) -> Focus { f.flat = true ; f }
+
+/// The thing that is meant, and what the key does with it.
+@derive(Eq, Show)
+pub struct Meant {
+    pub name: str
+    pub verb: str
+    pub action: u32
+    /// Empty: it can be done. Else what is missing.
+    pub lacks: str
+    pub state: str
+    /// The middle of the thing, for a hint that stands beside it.
+    pub at: Vec3
+    /// The other verbs: action, verb, what is missing.
+    priv more: Vec<(u32, str, str)> = []
+}
+
+@derive(Eq, Show)
+pub enum Deed {
+    Nothing
+    /// Do it now.
+    Does(Meant)
+    /// The player tried, and something is missing.
+    Lacks(Meant)
+}
+
+/// The words of the hint, never more than so many letters: "open cellar door", "talk to the baker", or only "open" where that is too long. When it
+/// can't be done, what is missing: "needs a key", or the state where that is too long. 24 letters fit on a phone that is held upright. The name of
+/// the key isn't in it: a finger has none.
+pub fn Meant.words(m: Meant, most: u64) -> str {
+    // a verb is one word, and some of them want another before the name
+    let small = if m.verb == "talk" || m.verb == "listen" { " to" } else if m.verb == "look" { " at" } else { "" }
+    let all: Vec<str> = []
+    if m.lacks.is_empty() { all.push("${m.verb}$small ${m.name}") ; all.push(m.verb.clone()) } else { all.push("needs ${m.lacks}") ; all.push(m.state.clone()) ; all.push("not now") }
+    for words in all { if !words.is_empty() && words.char_count() <= most { return words.clone() } }
+    // not even one word fits
+    let cut = ""
+    let n: u64 = 0
+    for c in all[all.len() - 1].chars() { if n < most { std.text.push_scalar(mut cut, c) } ; n += 1 }
+    cut
+}
+
+/// From somebody between their feet and their eyes to a thing between its foot and its top. On level ground it is how far one would walk: a thing
+/// on the floor isn't further away because it lies low, but one on a gallery is.
+priv fn how_far(t: Sensed, at: Vec3, eye: f32) -> f32 {
+    let up = (t.at.y - eye.max(at.y)).max(at.y - (t.at.y + t.high.max(0.0))).max(0.0)
+    let flat = t.at.minus(at).level().length()
+    (flat * flat + up * up).sqrt()
+}
+priv fn between_ways(a: Vec3, b: Vec3) -> f32 { std.f32.atan2(a.cross(b).length(), a.dot(b)) }
+/// The spot of an upright thing that is nearest to where one looks: a person is looked at in the face or at the boots, and it is the same person.
+priv fn looked_at(t: Sensed, look: Ray) -> Vec3 {
+    let top = t.at.y + t.high.max(0.0)
+    let go = look.way.level().length()
+    let y = if go < 0.0001 { if look.way.y < 0.0 { t.at.y } else { top } } else { look.from.y + look.way.y / go * t.at.minus(look.from).level().length() }
+    vec3(t.at.x, y.clamp(t.at.y, top), t.at.z)
+}
+/// Whether something stands in between. What the thing itself is made of doesn't count: the solid that has its middle inside. So a notice has its
+/// place on the wall and not in it.
+priv fn is_hidden(t: Sensed, from: Vec3, spot: Vec3, solids: [Solid]) -> bool {
+    let middle = t.at.plus(UP.times(t.high.max(0.0) * 0.5))
+    for to in [spot, middle, t.at.plus(UP.times(t.high.max(0.0) * 0.95))] {
+        if can_see(from, to, solids) { return false }
+        let (way, far) = (ray_to(from, to), from.far_from(to) - 0.01)
+        let free = true
+        for s in solids {
+            if way.hits(s) is .Some(h) { if h.far < far && !(s.nearest(middle).far < -0.01) { free = false ; break } }
+        }
+        if free { return false }
+    }
+    true
+}
+
+/// Chooses, once a step, when everything has moved. `at` is where the player's feet are, `look` begins in their eyes: `g.eye.ray()`, or for a hero
+/// seen from outside `kit.ray(g.hero.at.plus(kit.UP.times(1.5)), kit.way_of(g.hero_yaw, 0.0))`. `solids` are the walls, doors too.
+/// While one reads, talks or has a menu open, give it `[]`, and nothing is meant.
+pub fn Focus.look(mut f: Focus, things: [Sensed], at: Vec3, look: Ray, solids: [Solid]) {
+    let was = if f.chosen is .Some(m) { m.name.clone() } else { "" }
+    f.chosen = .None
+    f.around.clear()
+    f.looked = at.is_finite() && look.from.is_finite() && look.way.is_finite() && look.way != (Vec3 {})
+    if !f.looked { return }
+    let best: Option<u64> = .None
+    let least: f32 = 0.0
+    for i in 0..things.len() {
+        let t = things[i]
+        if t.secret || t.cans.is_empty() || !t.at.is_finite() || !t.high.is_finite() { continue }
+        let kept = t.name == was
+        let far = how_far(t, at, look.from.y) - if kept { FIRM_FAR } else { 0.0 }
+        if !(t.cans.any { c => far <= c.reach }) { continue }
+        let spot = looked_at(t, look)
+        let to = spot.minus(look.from)
+        let beside = if f.flat { between_ways(look.way.level(), to.level()) } else { between_ways(look.way, to) }
+        // half of a wide thing, as one sees it from here
+        let half = std.f32.atan2(t.wide.max(0.0) * 0.5, to.length())
+        let firm = if kept { FIRM } else { 0.0 }
+        if !(beside - half - firm <= f.wide) || is_hidden(t, look.from, spot, solids) { continue }
+        f.around.push((t.name.clone(), far))
+        // as near as another one: the first of the list, so that it is the same each time
+        if best.is_none() || beside - firm < least { best = .Some(i) ; least = beside - firm }
+    }
+    let .Some(i) = best else { return }
+    let t = things[i]
+    let far = f.far_to(t.name) ?? 0.0
+    let can: Vec<(u32, str, str)> = [(c.action, c.verb.clone(), c.lacks.clone()) for c in t.cans if far <= c.reach]
+    // the hint tells what can be done, before what can't
+    let first: u64 = 0
+    for k in 0..can.len() { if can[k].2.is_empty() { first = k ; break } }
+    let (action, verb, lacks) = can[first].clone()
+    f.chosen = .Some(Meant { name: t.name.clone(), verb, action, lacks, state: t.state.clone(), at: t.at.plus(UP.times(t.high.max(0.0) * 0.5)), more: can })
+}
+fn Focus.far_to(f: Focus, name: str) -> Option<f32> {
+    for (n, far) in f.around { if n == name { return .Some(far) } }
+    .None
+}
+fn Focus.has_looked(f: Focus) -> bool { f.looked }
+/// What is meant now, for the hint: one thing at most.
+pub fn Focus.on(f: Focus) -> Option<Meant> { f.chosen.clone() }
+
+/// What the player does with it in this step. Ask first in `step`: it goes by what `look` chose last, and that is what the picture has shown.
+/// A verb with another key has its own, and of two on one key the first that can be done counts. `tapped` is for a hint that one can tap: its action.
+pub fn Focus.deed(f: Focus, i: Input, tapped: Option<u32> = .None) -> Deed {
+    let .Some(m) = f.chosen else { return .Nothing }
+    let missing: Option<Meant> = .None
+    for (action, verb, lacks) in m.more {
+        if !i.pressed(action) && tapped != .Some(action) { continue }
+        let this = Meant { verb: verb.clone(), action, lacks: lacks.clone(), ..m.clone() }
+        if lacks.is_empty() { return .Does(this) }
+        if missing.is_none() { missing = .Some(this) }
+    }
+    if missing is .Some(this) { .Lacks(this) } else { .Nothing }
+}

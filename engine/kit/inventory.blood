@@ -1,0 +1,183 @@
+/// A row of stacked slots, with a cursor. Names, icons, prices and how it is drawn stay with the game.
+///
+///     let bag = kit.inventory(12)
+///     if bag.take(COIN, 5) { let _ = bag.add(POTION, 1, 10) }
+///     bag.step_cursor(4, 1, 0)
+///     bag.save("bag", mut s)
+///     bag.load("bag", saved, 16, 99)
+namespace kit
+
+priv const MOST_SLOTS: u64 = 256
+priv const MOST_PREFIX: u64 = 56
+
+@derive(Copy, Eq, Show)
+pub struct Stack {
+    /// Game-defined item identifier (0 is reserved for an empty slot).
+    pub item: u32 = 0
+    pub count: u32 = 0
+}
+
+@derive(Eq, Show)
+pub struct Inventory {
+    priv slots: Vec<Stack>
+    priv selected: u64 = 0
+}
+
+/// Creates an inventory with `capacity` empty slots (clamped to at most 256).
+pub fn inventory(capacity: u64) -> Inventory {
+    Inventory { slots: [Stack {} for _ in 0..std.num.min(capacity, MOST_SLOTS)] }
+}
+
+pub fn Inventory.capacity(inv: Inventory) -> u64 { inv.slots.len() }
+pub fn Inventory.selected(inv: Inventory) -> u64 { inv.selected }
+
+pub fn Inventory.select(mut inv: Inventory, index: u64) -> bool {
+    if index >= inv.slots.len() { return false }
+    inv.selected = index
+    true
+}
+
+pub fn Inventory.slot(inv: Inventory, index: u64) -> Option<Stack> {
+    if index >= inv.slots.len() { .None } else { .Some(inv.slots[index]) }
+}
+
+/// Adds up to `count` of `item` (with per-slot cap `max_stack >= 1`), filling existing
+/// matching stacks with `slot.count < max_stack` first in index order and then empty slots.
+/// Existing slots already holding more than `max_stack` are never reduced (room = 0).
+/// Returns the leftover count that did not fit.
+pub fn Inventory.add(mut inv: Inventory, item: u32, count: u32, max_stack: u32) -> u32 {
+    if item == 0 || count == 0 || max_stack == 0 { return count }
+    let left = count
+    for i in 0..inv.slots.len() {
+        let s = inv.slots[i]
+        if s.item != item || s.count >= max_stack { continue }
+        let room = max_stack - s.count
+        let put = std.num.min(left, room)
+        inv.slots[i] = Stack { item, count: s.count + put }
+        left -= put
+        if left == 0 { return 0 }
+    }
+    for i in 0..inv.slots.len() {
+        if inv.slots[i].item != 0 { continue }
+        let put = std.num.min(left, max_stack)
+        inv.slots[i] = Stack { item, count: put }
+        left -= put
+        if left == 0 { return 0 }
+    }
+    left
+}
+
+/// Removes `count` of `item` across slots in ascending order only if `total(item) >= count`.
+/// Returns true on success; leaves all slots untouched when short.
+pub fn Inventory.take(mut inv: Inventory, item: u32, count: u32) -> bool {
+    if inv.total(item) < count.to_u64() { return false }
+    let left = count
+    for i in 0..inv.slots.len() {
+        if left == 0 { break }
+        let s = inv.slots[i]
+        if s.item != item { continue }
+        let put = std.num.min(left, s.count)
+        let remain = s.count - put
+        inv.slots[i] = if remain == 0 { Stack {} } else { Stack { item, count: remain } }
+        left -= put
+    }
+    true
+}
+
+/// Removes up to `count` from one slot; returns how many were removed.
+pub fn Inventory.take_at(mut inv: Inventory, index: u64, count: u32) -> u32 {
+    if index >= inv.slots.len() || count == 0 { return 0 }
+    let s = inv.slots[index]
+    if s.item == 0 { return 0 }
+    let put = std.num.min(count, s.count)
+    let remain = s.count - put
+    inv.slots[index] = if remain == 0 { Stack {} } else { Stack { item: s.item, count: remain } }
+    put
+}
+
+pub fn Inventory.total(inv: Inventory, item: u32) -> u64 {
+    if item == 0 { return 0 }
+    let n: u64 = 0
+    for s in inv.slots { if s.item == item { n += s.count.to_u64() } }
+    n
+}
+
+pub fn Inventory.has(inv: Inventory, item: u32, need: u64) -> bool { inv.total(item) >= need }
+
+/// Moves or merges stack from `from` into `to` (merging if items match and `to.count < max_stack`,
+/// otherwise swapping). Returns false if either index is out of range.
+pub fn Inventory.move_slot(mut inv: Inventory, from: u64, to: u64, max_stack: u32) -> bool {
+    let cap = inv.slots.len()
+    if from >= cap || to >= cap { return false }
+    if from == to { return true }
+    let a = inv.slots[from]
+    let b = inv.slots[to]
+    if a.item == b.item && b.count < max_stack {
+        let room = max_stack - b.count
+        let put = std.num.min(a.count, room)
+        let remain = a.count - put
+        inv.slots[to] = Stack { item: b.item, count: b.count + put }
+        inv.slots[from] = if remain == 0 { Stack {} } else { Stack { item: a.item, count: remain } }
+    } else {
+        inv.slots[from] = b
+        inv.slots[to] = a
+    }
+    true
+}
+
+priv fn wrap_slot(i: i64, cap: u64) -> u64 {
+    let n = cap.to_i64()
+    let r = i % n
+    (if r < 0 { r + n } else { r }).to_u64()
+}
+
+/// Moves `selected` across a grid of `cols` columns by `(dx, dy)` with wrapping.
+pub fn Inventory.step_cursor(mut inv: Inventory, cols: u64, dx: i32, dy: i32) {
+    let cap = inv.slots.len()
+    if cap == 0 || cols == 0 { return }
+    let delta = dx.to_i64() + dy.to_i64() * (cols % cap).to_i64()
+    inv.selected = wrap_slot(inv.selected.to_i64() + delta, cap)
+}
+
+priv fn Inventory.clear(mut inv: Inventory) {
+    for i in 0..inv.slots.len() { inv.slots[i] = Stack {} }
+    inv.selected = 0
+}
+
+/// Writes slots and selection under `prefix` (`<= 56` bytes matching `[A-Za-z0-9_.]+`).
+pub fn Inventory.save(inv: Inventory, prefix: str, mut out: Save) {
+    // Save refuses a field without a name and tells it. Never write a partial save.
+    if prefix.len() > MOST_PREFIX || !is_field(prefix) { out.flag("", false) ; return }
+    let raw: Vec<i64> = []
+    for s in inv.slots {
+        raw.push(s.item.to_i64())
+        raw.push(s.count.to_i64())
+    }
+    out.counts("${prefix}.d", raw)
+    out.count("${prefix}.sel", inv.selected.to_i64())
+}
+
+/// Replaces all slots and selection from `saved` (clears to empty on missing or invalid data).
+pub fn Inventory.load(mut inv: Inventory, prefix: str, saved: Saved, max_item: u32, max_stack: u32) {
+    inv.clear()
+    let many = inv.slots.len() * 2
+    let .Some(raw) = saved.counts("${prefix}.d", many, 0, std.num.max(max_item, max_stack).to_i64()) else { return }
+    if raw.len() % 2 != 0 || raw.len() > many { return }
+    for p in 0..(raw.len() / 2) {
+        let item = raw[p * 2].to_u32()
+        let count = raw[p * 2 + 1].to_u32()
+        let empty = item == 0 && count == 0
+        let ok = item >= 1 && item <= max_item && count >= 1 && count <= max_stack
+        if !empty && !ok { return }
+    }
+    for p in 0..(raw.len() / 2) {
+        let item = raw[p * 2].to_u32()
+        let count = raw[p * 2 + 1].to_u32()
+        inv.slots[p] = if item == 0 { Stack {} } else { Stack { item, count } }
+    }
+    let cap = inv.slots.len()
+    if cap == 0 { return }
+    if saved.count("${prefix}.sel", std.i64.MIN, std.i64.MAX) is .Some(sel) {
+        inv.selected = if sel < 0 { 0 } else { std.num.min(sel.to_u64(), cap - 1) }
+    }
+}

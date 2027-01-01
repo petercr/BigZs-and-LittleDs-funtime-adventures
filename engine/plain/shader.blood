@@ -1,8 +1,40 @@
 /// Made by make-shader.mjs from the .wgsl files. Change those, not this one.
 namespace plain
 
-pub const AIR_WGSL: str = r#"// The air between here and there, instead of the sun package's: squared, so that near things keep all their colour and only
+pub const AIR_WGSL: str = r#"// The air between here and there, and the shadows of clouds in it: the haze, instead of the sun package's: squared, so that near things keep all their colour and only
 // the distance fades. Behind frame.wgsl and the sun's functions. After a change: node kit/plain/make-shader.mjs
+
+// Shadows of clouds. Their pattern lies flat above the land and comes down along the sun's way, so on a slope or a tree it lies where the
+// sun puts it. It goes round after 256 clouds, as kit/clouds.blood counts it.
+fn drift_chance(x: u32, y: u32) -> f32 {
+  let h = ((x & 255u) | ((y & 255u) << 8u)) * 0x9e3779b1u;
+  return f32(((h ^ (h >> 15u)) * 0x85ebca77u) >> 8u) / 16777216.0;
+}
+fn drift_even(q: vec2f) -> f32 {
+  let c = vec2u(vec2i(floor(q)));
+  let f = fract(q);
+  let k = f * f * (3.0 - 2.0 * f);
+  return mix(mix(drift_chance(c.x, c.y), drift_chance(c.x + 1u, c.y), k.x), mix(drift_chance(c.x, c.y + 1u), drift_chance(c.x + 1u, c.y + 1u), k.x), k.y);
+}
+// How much of the sun the clouds let through at the place that is being lit. The haze before it is darker too.
+var<private> clouded: f32 = 1.0;
+fn cloud_shade(place: vec3f) -> f32 {
+  // part: cloud shade => return 1.0;
+  if (frame.drift.w <= 0.0) { return 1.0; }
+  // the lowest sun as in kit/clouds.blood
+  let q = (place.xz - frame.sun.xz / max(frame.sun.y, 0.12) * place.y) * frame.drift.z + frame.drift.xy;
+  // far away many clouds share a pixel, and only their mean is left, or the distance would flicker
+  var here = clamp((0.71 - frame.horizon.w) * 2.174, 0.0, 1.0);
+  let near = smoothstep(26.0, 9.0, length(place) * frame.drift.z);
+  if (near > 0.0) {
+    // two sizes of the pattern: every point that the sun lights pays for each of them
+    let thick = drift_even(q) * 0.64 + drift_even(q * 3.0 + 17.0) * 0.36;
+    here = mix(here, smoothstep(frame.horizon.w - 0.05, frame.horizon.w + 0.09, thick), near);
+  }
+  clouded = 1.0 - 0.35 * frame.drift.w * here;
+  return 1.0 - frame.drift.w * here;
+  // end: cloud shade
+}
 
 // How much of the low mist lies between the eye and there: it thins out evenly upwards, so its sum has a formula. It starts at
 // the lower of the two ends, where it is thickest, or a high eye would see mist where there is none.
@@ -18,11 +50,25 @@ fn haze_at(place: vec3f) -> f32 {
   let far = length(place) * frame.more.y;
   return 1.0 - exp(-far * far - mist_to(place));
 }
+// Where a direction lies in the game's own sky, 0 to 1 from left to right.
+fn painted_round(way: vec3f) -> f32 { return fract(atan2(way.x, -way.z) / 6.2831853 + 0.5 + frame.painted[0].y); }
+// The colour of the air on that side, from the sixteen round its horizon.
+fn painted_air(way: vec3f) -> vec3f {
+  let x = painted_round(way) * 16.0 + 15.5;
+  let i = u32(x);
+  return mix(frame.painted[1u + (i & 15u)].rgb, frame.painted[1u + ((i + 1u) & 15u)].rgb, fract(x));
+}
+// What the distance fades into: the engine's own air, or that of the painted sky.
+fn air_color(way: vec3f) -> vec3f {
+  let own = haze_color(way);
+  if (frame.painted[0].x <= 0.0) { return own; }
+  return mix(own, painted_air(way), frame.painted[0].x);
+}
 fn in_haze(color: vec3f, place: vec3f) -> vec3f {
   // part: haze => return color;
   // nothing lies between the eye and itself
   if ((frame.more.y <= 0.0 && frame.ahead.w <= 0.0) || dot(place, place) < 1e-8) { return color; }
-  return mix(color, haze_color(normalize(place)), haze_at(place));
+  return mix(color, air_color(normalize(place)) * clouded, haze_at(place));
   // end: haze
 }
 "#
@@ -84,7 +130,7 @@ fn reflected(way: vec3f) -> vec3f {
 "#
 
 pub const BEAMS_WGSL: str = r#"// Light in dusty air: how much sunlight on the way from the eye to what it sees is scattered towards it. Half the size of the light,
-// one ray for each pixel, with looks into the sun's shadow maps along it. Behind frame.wgsl and the sun's functions; beams.blood
+// one ray for each pixel, with looks into the sun's shadow maps along it. Behind frame.wgsl, the sun's functions and air.wgsl; beams.blood
 // says what comes after it. After a change: node kit/plain/make-shader.mjs
 
 @group(2) @binding(0) var depth_picture: texture_depth_2d;
@@ -155,7 +201,7 @@ fn sunny(place: vec3f) -> f32 {
     let t = (f32(i) + first) / f32(looks);
     let d = far * t * (0.4 + 0.6 * t);
     let lit = sunny(way * d);
-    if (lit > 0.0) { sum += lit * streaks(way * d) * (0.4 + 1.2 * t) * exp(-d * frame.beams.x * 0.15); }
+    if (lit > 0.0) { sum += lit * cloud_shade(way * d) * streaks(way * d) * (0.4 + 1.2 * t) * exp(-d * frame.beams.x * 0.15); }
   }
   // dust throws most of the light on, less to the side and back (Henyey and Greenstein, 0.45)
   let c = dot(way, sun.to_sun.xyz);
@@ -249,6 +295,180 @@ fn part(uv: vec2f) -> vec4f {
 }
 "#
 
+pub const CROWD_WGSL: str = r#"// Shared by the depth, light and shadow passes. Body coordinates count in heights from the middle.
+// The two w components hold the full height and width of a tile, including a clear rim.
+struct Sample { place: vec4f, normal: vec4f }
+@group(0) @binding(1) var<storage, read> cycle: array<Sample>;
+@group(0) @binding(2) var cloth: texture_2d<f32>;
+@group(0) @binding(3) var normals: texture_2d<f32>;
+@group(0) @binding(4) var smooth_cloth: sampler;
+struct Walker {
+  @builtin(vertex_index) v: u32,
+  @location(2) uv: vec2f, @location(3) paint: vec4f, @location(4) shine: vec4f,
+  @location(5) body: vec4f, @location(6) turn: vec4f, @location(7) look: vec4f,
+}
+fn rotated(p: vec3f, way: vec2f) -> vec3f {
+  return vec3f(p.x * way.y + p.z * way.x, p.y, p.z * way.y - p.x * way.x);
+}
+fn moment(w: Walker) -> Sample {
+  let n = arrayLength(&cycle) / 16u;
+  let t = u32(w.turn.z);
+  let a = cycle[(t % 16u) * n + w.v];
+  let b = cycle[((t + 1u) % 16u) * n + w.v];
+  let f = fract(w.turn.z);
+  let p = mix(a.place.xyz, b.place.xyz, f) * vec3f(w.look.w, 1.0, w.look.w);
+  return Sample(vec4f(w.body.xyz + rotated(p, w.turn.xy) * w.body.w, 1.0),
+                vec4f(rotated(mix(a.normal.xyz, b.normal.xyz, f), w.turn.xy), 0.0));
+}
+fn grain(pixel: vec2f) -> f32 {
+  return fract(52.9829189 * fract(dot(floor(pixel), vec2f(0.06711056, 0.00583715))));
+}
+"#
+
+pub const CROWD_BAKE_WGSL: str = r#"// One tile per instant and direction, in the figure's own colours and axes.
+// Instances run across sixteen times, then down eight views at four elevations.
+struct Sample { place: vec4f, normal: vec4f }
+@group(0) @binding(0) var<storage, read> cycle: array<Sample>;
+@group(1) @binding(0) var cloth: texture_2d<f32>;
+@group(1) @binding(4) var smooth_cloth: sampler;
+struct Tile {
+  @builtin(position) at: vec4f,
+  @location(0) uv: vec2f, @location(1) paint: vec3f, @location(2) normal: vec3f,
+}
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32,
+             @location(2) uv: vec2f, @location(3) paint: vec4f) -> Tile {
+  let s = cycle[(i % 16u) * (arrayLength(&cycle) / 16u) + v];
+  let yaw = f32((i / 16u) % 8u) * 0.7853981634;
+  let pitch = f32(i / 128u) * 0.5235987756;
+  let right = vec3f(cos(yaw), 0.0, -sin(yaw));
+  let eye = vec3f(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch));
+  let up = cross(eye, right);
+  let p = s.place.xyz / s.place.w;
+  let tile = vec2f(f32(i % 16u), f32(i / 16u)) + 0.5;
+  let at = (tile + vec2f(dot(s.place.xyz, right) / s.normal.w, -dot(p, up))) / vec2f(16.0, 32.0);
+  return Tile(vec4f(at * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.5 - dot(p, eye), 1.0), uv, paint.rgb, s.normal.xyz);
+}
+struct Ink { @location(0) color: vec4f, @location(1) normal: vec4f }
+@fragment fn fs(p: Tile) -> Ink {
+  let n = length(p.normal);
+  let unit = select(vec3f(0.0, 1.0, 0.0), p.normal / max(n, 0.0001), n > 0.0001);
+  return Ink(vec4f(p.paint * textureSample(cloth, smooth_cloth, p.uv).rgb, 1.0),
+             vec4f(unit * 0.5 + 0.5, 1.0));
+}
+"#
+
+pub const CROWD_FORM_WGSL: str = r#"@fragment fn fs(p: MarchPoint) -> @location(0) vec4f {
+  let s = coat(p);
+  if (!s.visible) { discard; }
+  return vec4f(0.0, 0.0, pack_normal(s.normal));
+}
+"#
+
+pub const CROWD_LIGHT_WGSL: str = r#"// Share the scene's sun, lamp selection, shadows and mist. Keep the distant cloth matte.
+fn crowd_light(p: MarchPoint) -> vec4f {
+  let c = coat(p);
+  if (!c.visible || (frame.wet.z > 1.5 && p.place.y < frame.wet.x + 0.004)) { return vec4f(-1.0); }
+  var s: Surface;
+  s.albedo = c.color;
+  s.roughness = 0.78;
+  if (p.turn.w >= 0.0) {
+    s.albedo *= textureSampleLevel(color_picture, pictures, p.uv, 0.0).rgb;
+    let surface = textureSampleLevel(surface_picture, pictures, p.uv, 0.0);
+    s.roughness = mix(clamp(p.surface.x * surface.g, 0.045, 1.0), 0.78, p.turn.w);
+    s.metallic = p.surface.y * surface.b * (1.0 - p.turn.w);
+  }
+  s.normal = c.normal;
+  s.occlusion = textureSampleLevel(sky_seen, soft_, p.at.xy * frame.size.zw, 0.0).r;
+  let eye = vec3f(0.0, select(0.0, 2.0 * frame.wet.x, frame.wet.z > 1.5), 0.0);
+  var shade = 1.0;
+  if (any(sun.sun_light.rgb > vec3f(0.0))) { shade = sun_shadow_by(p.place, c.normal, p.at.xy, sun_looks(s)); }
+  shade *= cloud_shade(p.place);
+  let light = light_on(s, vec4f(c.normal, 1.0), walk_unit(eye - p.place), p.place, shade, 1.0, c.normal, 0.0);
+  return vec4f(min(in_haze(light, p.place), vec3f(20000.0)), 1.0);
+}
+
+// As in thing.wgsl, keep every lighting loop before the discard for Safari.
+@fragment fn fs(p: MarchPoint) -> @location(0) vec4f {
+  let light = crowd_light(p);
+  if (light.a < 0.0) { discard; }
+  return light;
+}
+"#
+
+pub const CROWD_SHADE_WGSL: str = r#"struct Shadow { @builtin(position) at: vec4f, @location(0) @interpolate(flat) fade: f32 }
+@vertex fn vs(w: Walker) -> Shadow {
+  return Shadow(shadow_place(moment(w).place.xyz), w.turn.w);
+}
+@fragment fn fs(s: Shadow) {
+  if (grain(s.at.xy) < s.fade) { discard; }
+}
+"#
+
+pub const CROWD_VIEW_WGSL: str = r#"// A negative fade marks the second half of a pair. It covers precisely the pixels the mesh lets go.
+struct MarchPoint {
+  @invariant @builtin(position) at: vec4f,
+  @location(0) place: vec3f, @location(1) normal: vec3f, @location(2) paint: vec3f,
+  @location(3) uv: vec2f, @location(4) @interpolate(flat) turn: vec4f,
+  @location(5) surface: vec2f,
+}
+fn walk_unit(v: vec3f) -> vec3f {
+  let n = length(v);
+  if (n < 0.0001) { return vec3f(0.0, 1.0, 0.0); }
+  return v / n;
+}
+@vertex fn vs(w: Walker) -> MarchPoint {
+  var p: MarchPoint;
+  p.turn = w.turn;
+  if (w.turn.w >= 0.0) {
+    let pose = moment(w);
+    p.normal = pose.normal.xyz;
+    p.place = pose.place.xyz;
+    p.uv = w.uv;
+    p.paint = w.paint.rgb * w.look.rgb;
+    p.surface = vec2f(w.paint.a, w.shine.a);
+  } else {
+    let bearing = -w.body.xz;
+    let eye = select(vec2f(0.0, 1.0), bearing / max(length(bearing), 0.0001), length(bearing) > 0.0001);
+    let angle = atan2(eye.x * w.turn.y - eye.y * w.turn.x, dot(eye, w.turn.xy));
+    // Stagger view changes across neighbours. The seed follows the list, even after culling.
+    let id = u32(w.look.w);
+    let dice = vec2f((vec2u(2654435761u, 1801439851u) * id) >> vec2u(16u)) / 65536.0;
+    let side = floor(angle / 0.7853981634 + 8.0 + dice.x) % 8.0;
+    let pitch = atan2(max(-w.body.y, 0.0), max(length(bearing), 0.0001));
+    let row = side + 8.0 * min(3.0, floor(pitch / 0.5235987756 + dice.y));
+    let right = vec3f(eye.y, 0.0, -eye.x);
+    let up = cross(vec3f(eye.x * cos(pitch), sin(pitch), eye.y * cos(pitch)), right);
+    let corner = array<vec2f,6>(vec2f(0,0),vec2f(1,0),vec2f(1,1),vec2f(0,0),vec2f(1,1),vec2f(0,1))[w.v];
+    let span = cycle[0].place.w * w.body.w;
+    let width = cycle[0].normal.w * w.body.w;
+    p.place = w.body.xyz + width * right * (corner.x - 0.5) * (1.0 + fract(w.look.w)) + span * up * (0.5 - corner.y);
+    p.paint = w.look.rgb;
+    p.uv = vec2f(floor(w.turn.z), row) + corner;
+  }
+  p.at = frame.matrix * vec4f(p.place, 1.0);
+  return p;
+}
+struct Coat { color: vec3f, normal: vec3f, visible: bool }
+fn coat(p: MarchPoint) -> Coat {
+  let d = grain(p.at.xy);
+  if (p.turn.w >= 0.0) {
+    return Coat(p.paint, walk_unit(p.normal), d >= p.turn.w);
+  }
+  let scale = vec2f(1.0 / 16.0, 1.0 / 32.0);
+  let u = p.uv * scale;
+  let v = u + vec2f(select(1.0, -15.0, p.turn.z >= 15.0) * scale.x, 0.0);
+  let t = fract(p.turn.z);
+  var c = textureSampleLevel(cloth, smooth_cloth, u, 0.0);
+  var n = textureSampleLevel(normals, smooth_cloth, u, 0.0);
+  if (t > 0.0) {
+    c = mix(c, textureSampleLevel(cloth, smooth_cloth, v, 0.0), t);
+    n = mix(n, textureSampleLevel(normals, smooth_cloth, v, 0.0), t);
+  }
+  let normal = rotated(n.xyz * 2.0 - n.w, p.turn.xy);
+  return Coat(c.rgb * p.paint / max(c.a, 0.01), walk_unit(normal), d < -p.turn.w && c.a > 0.34);
+}
+"#
+
 pub const CUT_SHADOW_WGSL: str = r#"// A cutout's shadow, behind frame.wgsl, wind.wgsl and the sun's or a lamp's shadow_place.
 @group(2) @binding(0) var color_picture: texture_2d<f32>;
 @group(2) @binding(4) var pictures: sampler;
@@ -258,16 +478,136 @@ struct CutPoint {
   @location(0) mask: vec4f,
 }
 
-@vertex fn vs(@location(0) corner: vec3f, @location(2) uv: vec2f, @location(15) cut: vec2f,
+@vertex fn vs(@location(0) corner: vec3f, @location(2) uv: vec2f, @location(4) shine: vec4f, @location(15) cut: vec2f,
               @location(5) x: vec4f, @location(6) y: vec4f, @location(7) z: vec4f, @location(9) surface: vec4f) -> CutPoint {
   let c = vec4f(corner, 1.0);
   let still = vec3f(dot(x, c), dot(y, c), dot(z, c));
   let foot = vec3f(x.w, y.w, z.w);
-  return CutPoint(shadow_place(still + swayed(corner, foot, still.y - foot.y, uv.y, sway_of(surface.w)).xyz), vec4f(uv, cut));
+  return CutPoint(shadow_place(still + swayed(corner, foot, still.y - foot.y, mark_of(uv.y, shine.x), sway_of(surface.w)).xyz), vec4f(uv, cut));
 }
 
 @fragment fn fs(p: CutPoint) {
   if (textureSample(color_picture, pictures, p.mask.xy).a * p.mask.z < p.mask.w) { discard; }
+}
+"#
+
+pub const DECAL_WGSL: str = r#"// Only the back of the box is drawn, even with the eye inside.
+// Read the solid already at that pixel, never the depth of the box.
+@group(2) @binding(0) var depth_picture: texture_depth_2d;
+// painted light, in shaders of its own (own_light.blood)
+const BRUSH = false;
+
+struct Mark {
+  @builtin(position) at: vec4f,
+  @location(0) @interpolate(flat) center: vec4f,
+  @location(1) @interpolate(flat) x: vec3f,
+  @location(2) @interpolate(flat) y: vec3f,
+  @location(3) @interpolate(flat) z: vec3f,
+  @location(4) @interpolate(flat) color: vec4f,
+  @location(5) @interpolate(flat) seed: u32,
+}
+
+@vertex fn vs(@builtin(vertex_index) i: u32, @location(0) center: vec4f,
+              @location(1) wide: vec4f, @location(2) high: vec4f, @location(3) long: vec4f,
+              @location(4) x: vec4f, @location(5) y: vec4f, @location(6) z: vec4f, @location(7) color: vec4f) -> Mark {
+  let corners = array<u32, 36>(0,2,1, 1,2,3, 4,5,6, 6,5,7, 0,4,2, 2,4,6,
+                               1,3,5, 5,3,7, 0,1,4, 4,1,5, 2,6,3, 3,6,7);
+  let b = corners[i];
+  let corner = vec3f(vec3u(b, b >> 1u, b >> 2u) & vec3u(1u)) - 0.5;
+  let place = center.xyz + wide.xyz * corner.x + high.xyz * corner.y + long.xyz * corner.z;
+  return Mark(frame.matrix * vec4f(place, 1.0), center, x.xyz, y.xyz, z.xyz, color, u32(wide.w) | (u32(high.w) << 16u));
+}
+
+// A soft edge at a signed distance of zero.
+fn ink(d: f32, pixel: f32) -> f32 { return 1.0 - smoothstep(-pixel, pixel, d); }
+
+fn mask(kind: u32, uv: vec2f, seed: f32, pixel: f32) -> f32 {
+  let p = uv * 2.0;
+  let r = length(p);
+  let angle = atan2(p.y, p.x + 0.000001) + seed;
+  let rim = sin(5.0 * angle + seed + 1.17) * 0.11 + sin(9.0 * angle) * 0.07 + sin(17.0 * angle) * 0.04;
+  switch kind {
+    case 0u: {
+      let spray = pow(max(0.0, sin(angle * 11.0)), 8.0);
+      let body = ink(r - 0.52 - rim - spray * 0.2, pixel);
+      let drops = ink(abs(r - 0.81 - 0.35 * rim) - 0.055 * spray, pixel) * spray;
+      return max(body, drops);
+    }
+    case 1u: {
+      let shoe = p + vec2f(0.07 * sin(seed), 0.0);
+      let toe = length((shoe + vec2f(0.06, 0.38)) * vec2f(1.35, 1.83)) - 1.0;
+      let heel = length((shoe - vec2f(0.05, 0.59)) * vec2f(1.65, 3.0)) - 1.0;
+      let grooves = ink(abs(fract(shoe.y * 6.0 + 0.25 * abs(shoe.x)) - 0.5) - 0.38, pixel * 6.0);
+      return ink(min(toe, heel), pixel * 2.0) * (0.28 + 0.72 * grooves);
+    }
+    case 2u: {
+      let row = abs(fract(uv.y * 10.0 - abs(p.x) * 0.63 + seed) - 0.5);
+      let rib = ink(abs(abs(p.x) - 0.47) - 0.065, pixel);
+      return ink(abs(p.x) - 0.91, pixel) * (1.0 - rib) * ink(row - 0.32, pixel * 5.0);
+    }
+    case 3u: {
+      return 1.0 - smoothstep(0.12, 0.88, r + rim * r);
+    }
+    case 4u: {
+      let split = angle * (7.0 / (2.0 * PI)) + 0.15 * sin(25.0 * r + seed) + 0.07 * sin(54.0 * r);
+      let line = abs(fract(split) - 0.5) * r;
+      return ink(line - 0.013, pixel) * (1.0 - smoothstep(0.58, 0.96, r + rim));
+    }
+    default: { return ink(r - 0.76 - rim, pixel); }
+  }
+}
+
+@fragment fn fs(m: Mark) -> @location(0) vec4f {
+  let depth = textureLoad(depth_picture, vec2i(m.at.xy), 0);
+  let ndc = m.at.xy * frame.size.zw * 2.0 - 1.0;
+  let way = frame.ahead.xyz + frame.right.xyz * ndc.x - frame.up.xyz * ndc.y;
+  let place = way * (frame.matrix[3].z / max(depth, 0.0000001));
+  let from_center = place - m.center.xyz;
+  let local = vec3f(dot(from_center, m.x), dot(from_center, m.y), dot(from_center, m.z));
+  let pixel = clamp(length(fwidth(local.xz)), 0.001, 0.07);
+  let face = cross(dpdy(place), dpdx(place));
+  let normal = face * inverseSqrt(max(dot(face, face), 1e-20));
+  let kind = u32(m.center.w);
+  let seed = f32((m.seed * 2654435761u) >> 8u) * (6.2831853 / 16777216.0);
+  // Most of a box shows no mark: the sky, what lies behind it, the gaps in a print. Only where one shows is there any light to work out.
+  var cover = 0.0;
+  if (depth > 0.0 && all(abs(local) <= vec3f(0.5))) {
+    cover = mask(kind, local.xz, seed, pixel) * m.color.a;
+    // A print on a stair tread would stretch into a stripe on the riser.
+    if (kind == 0u || kind == 1u || kind == 2u || kind == 5u) {
+      cover *= smoothstep(0.15, 0.55, dot(normal, normalize(m.y)));
+    }
+  }
+  var color = vec3f(0.0);
+  if (cover > 0.0) { color = in_haze(marked(m, kind, seed, local.xz, pixel, normal, way, place), place); }
+  // last, or Safari can make NaN of what a loop after it gives
+  if (cover <= 0.0) { discard; }
+  return vec4f(color, cover);
+}
+
+// The light on a mark. Painted light lays it as on the matt ground below (`brushed` in thing.wgsl); a puddle is wet and shines in both.
+fn marked(m: Mark, kind: u32, seed: f32, spot: vec2f, pixel: f32, normal: vec3f, way: vec3f, place: vec3f) -> vec3f {
+  let matt = BRUSH && kind != 5u;
+  var shade = cloud_shade(place);
+  if (any(sun.sun_light.rgb > vec3f(0.0))) { shade *= sun_shadow_by(place, normal, m.at.xy, select(i32(sun.maps.y), min(4, i32(sun.maps.y)), matt)); }
+  if (matt) {
+    let warm = smoothstep(-0.14, 0.92, dot(normal, sun.to_sun.xyz)) * shade;
+    let edge = warm * (1.0 - warm) * 4.0;
+    let sunny = sun.sun_light.rgb / PI;
+    let cool = ambient_from(vec3f(0.0, 1.0, 0.0)) * mix(vec3f(0.84, 0.93, 1.22), vec3f(1.0), warm) * (0.80 + 0.20 * normal.y);
+    return m.color.rgb * (sunny * warm * 0.92 + cool * (1.0 - 0.25 * warm) + sunny * vec3f(1.05, 0.70, 0.52) * edge * 0.07);
+  }
+  let day = sun.sun_light.rgb * shade * saturate(dot(normal, sun.to_sun.xyz)) / PI;
+  var color = m.color.rgb * (ambient_from(normal) + day);
+  if (kind == 5u) {
+    let view = normalize(way);
+    let ray = reflect(view, normal);
+    let shine = pow(saturate(dot(ray, sun.to_sun.xyz)), 90.0);
+    let fresnel = 0.06 + 0.94 * pow(1.0 - saturate(dot(-view, normal)), 5.0);
+    let bank = 1.0 - mask(kind, spot * 1.05, seed, pixel);
+    color = mix(color, ambient_from(ray), fresnel) + sun.sun_light.rgb * shade * (shine * 0.6 + bank * 0.09);
+  }
+  return color;
 }
 "#
 
@@ -442,8 +782,62 @@ pub const FIGURE_SHADE_WGSL: str = r#"// A figure's shadow: only where its corne
 }
 "#
 
+pub const FILTER_WGSL: str = r#"// A filter over the whole picture: drops on the lens, night vision, a tint, less colour, dark edges. Only games that say `filters` have it
+// (filter.blood puts it into finish.wgsl). After a change: node kit/plain/make-shader.mjs
+
+// A moving grid of beads. Each one fades out before its cell edge. Its slope bends the view,
+// the lip darkens it and the curved face catches a small reflection of the scene.
+fn bead(place: vec2f, rain: f32, time: f32) -> vec4f {
+  let lane = fract(floor(place.x) * 0.7548777);
+  let grid = place + vec2f(0.0, 17.0 * lane - time * (0.3 + lane * lane * 2.4));
+  let seed = fract(dot(floor(grid), vec2f(0.3183, 0.6735)));
+  let centre = 0.5 + 0.34 * (fract(seed * vec2f(31.7, 53.9)) - 0.5);
+  let radius = 0.105 + 0.22 * fract(seed * 71.57);
+  let d = (fract(grid) - centre) / radius;
+  let r = length(d);
+  let wet = smoothstep(0.0, 0.22, rain - fract(seed * 97.13));
+  let skin = wet * (1.0 - smoothstep(0.86, 1.0, r));
+  let rim = smoothstep(0.42, 0.88, r);
+  let spot = 1.0 - smoothstep(0.055, 0.23, length(d - vec2f(-0.30, -0.46)));
+  let arc = smoothstep(0.25, 0.92, d.y) * (1.0 - smoothstep(0.0, 0.24, abs(r - 0.76)));
+  return skin * vec4f(-d, rim * 0.73, spot * 5.5 + arc * 1.8);
+}
+
+fn on_lens(uv: vec2f, rain: f32, calm: bool) -> vec4f {
+  let shape = frame.size.xy / min(frame.size.x, frame.size.y);
+  let time = select(frame.more.w, 0.0, calm);
+  let small = bead(uv * shape * 14.0, rain, time);
+  let large = bead(uv * shape * 5.5 + vec2f(7.6, 2.8), rain * 0.75, time * 0.55);
+  let bend = 0.58 * small.xy + large.xy;
+  let strength = select(1.0, 0.5, calm);
+  let shift = 0.015 * bend / (shape * max(1.0, length(bend)));
+  return strength * vec4f(shift, max(small.zw, large.zw));
+}
+
+fn filtered(light_rgb: vec3f, off: vec2f, pixel: vec2f) -> vec3f {
+  let strength = frame.filter_a;
+  let luma = vec3f(0.2126, 0.7152, 0.0722);
+  let tint = frame.filter_c.rgb;
+  var c = light_rgb;
+  if (strength.w > 0.0) {
+    let phosphor = select(tint, vec3f(0.12, 1.0, 0.23), all(tint == vec3f(1.0)));
+    var value = dot(c, luma);
+    if (frame.filter_c.w < 0.5) {
+      let noise = fract(52.9829189 * fract(dot(floor(pixel), vec2f(0.06711056, 0.00583715))));
+      value += (noise - 0.5) * 0.024;
+    }
+    c = mix(c, phosphor * max(value, 0.0), strength.w);
+  }
+  c = mix(c, vec3f(dot(c, luma)), strength.y);
+  c = mix(c, tint, strength.z);
+  let edge = smoothstep(0.055, 0.38, dot(off, off));
+  return mix(c, frame.filter_b.rgb, edge * strength.x);
+}
+
+"#
+
 pub const FINISH_WGSL: str = r#"// Light becomes colours of the screen: glow, exposure, tone curve. How bright a pixel looks goes into alpha, for
-// edges.wgsl. Behind frame.wgsl and tone.wgsl. After a change: node kit/plain/make-shader.mjs
+// edges.wgsl. Behind frame.wgsl and tone.wgsl. `// filter:` marks where filter.blood puts its part in for a game that asks for it. After a change: node kit/plain/make-shader.mjs
 
 @group(1) @binding(0) var light: texture_2d<f32>;
 @group(1) @binding(1) var glow: texture_2d<f32>;
@@ -463,12 +857,15 @@ struct Spot {
 fn on_screen(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c < vec3f(0.0031308)); }
 
 @fragment fn fs(p: Spot) -> @location(0) vec4f {
+  var uv = p.uv;
+  // filter: drops
   // part: glow composite => let around = vec3f(0.0);
-  let around = textureSampleLevel(glow, smooth_, p.uv, 0.0).rgb * frame.tone.y;
+  let around = textureSampleLevel(glow, smooth_, uv, 0.0).rgb * frame.tone.y;
   // end: glow composite
   // a little darker towards the corners, so that the eye stays in the middle
   let off = p.uv - 0.5;
-  let gain = frame.tone.x * (1.0 - 0.45 * dot(off, off));
+  var gain = frame.tone.x * (1.0 - 0.45 * dot(off, off));
+  // filter: night
   // the light may be worked out larger than the screen. Each look goes through the tone curve before they are averaged:
   // a lamp's edge would stay jagged otherwise, because it is so much brighter than what is beside it
   let pixel = fwidth(p.uv);
@@ -476,16 +873,19 @@ fn on_screen(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1.0 / 2.4))
   var c = vec3f(0.0);
   if (pixel.x * frame.size.x <= 1.1) {
     // All four samples coincide. Restore contrast later using the edge pass's neighbours.
-    let light_here = textureSampleLevel(light, smooth_, p.uv, 0.0).rgb;
+    let light_here = textureSampleLevel(light, smooth_, uv, 0.0).rgb;
     c = 4.0 * toned(clamp((light_here + around) * gain, vec3f(0.0), vec3f(60000.0)), frame.up.w);
   } else {
     for (var y = -1.0; y < 2.0; y += 2.0) {
       for (var x = -1.0; x < 2.0; x += 2.0) {
-        c += toned(clamp((textureSampleLevel(light, smooth_, p.uv + apart * vec2f(x, y), 0.0).rgb + around) * gain, vec3f(0.0), vec3f(60000.0)), frame.up.w);
+        c += toned(clamp((textureSampleLevel(light, smooth_, uv + apart * vec2f(x, y), 0.0).rgb + around) * gain, vec3f(0.0), vec3f(60000.0)), frame.up.w);
       }
     }
   }
-  let s = on_screen(clamp(c * 0.25, vec3f(0.0), vec3f(1.0)));
+  var rgb = c * 0.25;
+  // filter: light in the drops
+  // filter: colours
+  let s = on_screen(clamp(rgb, vec3f(0.0), vec3f(1.0)));
   // half a step of the screen's 256, in a fixed pattern, or wide skies show bands
   let at = vec2u(p.at.xy);
   let grain = f32(((at.x * 7u + at.y * 11u + (at.x ^ at.y) * 5u) & 15u)) / 16.0 - 0.47;
@@ -510,12 +910,12 @@ struct Point {
 
 @vertex fn vs(
   // mask input
-  @location(0) corner: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f,
+  @location(0) corner: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f, @location(4) shine: vec4f,
   @location(5) x: vec4f, @location(6) y: vec4f, @location(7) z: vec4f, @location(9) surface: vec4f) -> Point {
   let c = vec4f(corner, 1.0);
   let still = vec3f(dot(x, c), dot(y, c), dot(z, c));
   let foot = vec3f(x.w, y.w, z.w);
-  let wind = swayed(corner, foot, still.y - foot.y, uv.y, sway_of(surface.w));
+  let wind = swayed(corner, foot, still.y - foot.y, mark_of(uv.y, shine.x), sway_of(surface.w));
   let place = still + wind.xyz;
   let a = vec3f(x.x, y.x, z.x);
   let b = vec3f(x.y, y.y, z.y);
@@ -548,7 +948,7 @@ struct Frame {
   matrix: mat4x4f,
   // to the picture's right and upper edge and to its middle, one metre ahead; right.w: the level, 0 low to 2 high;
   // up.w: how much of the vivid tone curve (tone.wgsl); ahead.w: how thick the low mist is at its level, sun.w: that level above the camera, sun_color.w: 1 / how high it is;
-  // sky.w: share of the game's baked reflection picture (0 for the sky alone)
+  // sky.w: share of the game's baked reflection picture (0 for the sky alone); horizon.w: how thick a cloud is that throws shade (air.wgsl)
   right: vec4f,
   up: vec4f,
   ahead: vec4f,
@@ -578,11 +978,20 @@ struct Frame {
   laid: array<vec4f, 16>,
   // light in dusty air: how much of it a metre scatters, how far one looks, in how many looks (beams.wgsl)
   beams: vec4f,
-  // point to keep in sight, relative to the eye, and radius there (zero when off)
+  // point to keep in sight, relative to the eye, and radius there (zero when off). Negative radius gives a screen camera's offset
   see: vec4f,
   // which way the wind blows (x, z), how strong, and how much of that comes in gusts; where the camera is in the world (wind.wgsl)
   wind: vec4f,
   eye: vec4f,
+  // shadows of clouds: how far their pattern has moved, how many clouds go on a metre, how dark they are, 0 for none (air.wgsl)
+  drift: vec4f,
+  // the game's own sky: how much of it, how turned, how bright, how much of its height a radian takes; then sixteen colours of its air, once
+  // round the horizon (air.wgsl, painted_sky.wgsl)
+  painted: array<vec4f, 17>,
+  // Edges, loss of colour, tint and night vision. Edge colour and lens rain. Tint and reduced motion.
+  filter_a: vec4f,
+  filter_b: vec4f,
+  filter_c: vec4f,
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 
@@ -626,6 +1035,415 @@ struct Spot {
     }
   }
   return vec4f(sum / 16.0, 1.0);
+}
+"#
+
+pub const HARM_WGSL: str = r#"@group(0) @binding(2) var table: texture_2d<f32>;
+@group(0) @binding(3) var table_look: sampler;
+fn luck(cell: vec3i) -> f32 { return textureLoad(table, (cell.xy + vec2i(37, 113) * cell.z) & vec2i(255), 0).r; }
+fn four(cell: vec2i) -> vec4f { return textureGather(0, table, table_look, (vec2f(cell & vec2i(255)) + 1.0) / 256.0); }
+fn lucky(cell: vec3i) -> vec3f { return four(cell.xy * 2 + vec2i(37, 113) * cell.z).xyz; }
+fn between(v: vec4f, k: vec2f) -> f32 { return mix(mix(v.w, v.z, k.x), mix(v.x, v.y, k.x), k.y); }
+fn misty(p: vec3f) -> f32 {
+let c = vec3i(floor(p));
+let f = fract(p);
+let k = f * f * (3.0 - 2.0 * f);
+let low = c.xy + vec2i(37, 113) * c.z;
+return mix(between(four(low), k.xy), between(four(low + vec2i(37, 113)), k.xy), k.z);
+}
+fn misty_flat(p: vec2f, sheet: i32) -> f32 {
+let f = fract(p);
+return between(four(vec2i(floor(p)) + vec2i(37, 113) * sheet), f * f * (3.0 - 2.0 * f));
+}
+fn shards(p: vec3f) -> vec3f {
+let c = vec3i(floor(p - 0.5));
+var first = 9.0;
+var second = 9.0;
+var own = 0.0;
+for (var i = 0; i < 8; i++) {
+let o = c + vec3i(i & 1, (i >> 1) & 1, i >> 2);
+let r = lucky(o);
+let d = vec3f(o) + 0.15 + 0.7 * r - p;
+let far = dot(d, d);
+if (far < first) { second = first; first = far; own = r.x; } else if (far < second) { second = far; }
+}
+return vec3f(sqrt(first), sqrt(second) - sqrt(first), own);
+}
+fn falls(low: f32, high: f32, x: f32) -> f32 { return 1.0 - smoothstep(low, max(high, low + 1e-5), x); }
+struct Harm {
+much: vec4f,
+start: vec4f,
+what: vec4f,
+}
+@group(0) @binding(1) var<storage, read> harms: array<Harm>;
+const UNSAID = 0u;
+const TUSK = 40u;
+fn rows(y: f32, seed: i32) -> vec2f {
+var r = i32(floor(y));
+var low = f32(r) + 0.62 * (luck(vec3i(r, seed, 71)) - 0.5);
+var top = f32(r + 1) + 0.62 * (luck(vec3i(r + 1, seed, 71)) - 0.5);
+if (y < low) { r -= 1; top = low; low = f32(r) + 0.62 * (luck(vec3i(r, seed, 71)) - 0.5); }
+else if (y >= top) { r += 1; low = top; top = f32(r + 1) + 0.62 * (luck(vec3i(r + 1, seed, 71)) - 0.5); }
+return vec2f(min(y - low, top - y), f32(r));
+}
+fn grain_of(h: vec3f) -> vec3f { return select(select(vec3f(0.0, 0.0, 1.0), vec3f(1.0, 0.0, 0.0), h.x * 1.001 >= h.z), vec3f(0.0, 1.0, 0.0), h.y * 1.001 >= max(h.x, h.z)); }
+fn own_place(w: Harm, here: vec3f) -> vec3f { return here + lucky(vec3i(i32(w.what.y), 11, 5)) * 8.0 * step(0.5, w.what.y); }
+struct Harmed {
+tint: vec3f,
+color: vec3f,
+rough: vec2f,
+metal: vec2f,
+open: f32,
+high: f32,
+glow: vec3f,
+soft: f32,
+level: f32,
+}
+fn lay(w: ptr<function, Harmed>, color: vec3f, rough: f32, metal: f32, much: f32) {
+let a = saturate(much);
+(*w).tint *= 1.0 - a;
+(*w).color = mix((*w).color, color, a);
+(*w).rough = vec2f((*w).rough.x * (1.0 - a), mix((*w).rough.y, rough, a));
+(*w).metal = vec2f((*w).metal.x * (1.0 - a), mix((*w).metal.y, metal, a));
+}
+fn ember(t: f32) -> vec3f { return vec3f(pow(t, 1.9) * 6.0, pow(t, 3.6) * 3.9, pow(t, 7.0) * 1.7); }
+struct Coal { high: f32, crack: f32, heat: f32, groove: f32, tick: f32, top: f32, own: f32, knot: f32, ring: f32 }
+fn coal_of(plain: vec2f, coal: f32, near: f32, fine: f32, many: bool) -> Coal {
+let square = floor(plain / vec2f(0.11, 0.19));
+let any = lucky(vec3i(vec2i(square), 97));
+let eye = (square + 0.25 + 0.5 * any.xy) * vec2f(0.11, 0.19);
+let big = (0.0060 + 0.0105 * any.x) * step(0.74, any.z);
+let to = plain - eye;
+let away = length(to * vec2f(1.0, 0.72)) + (misty_flat(plain * 150.0, 15) - 0.5) * 0.0060 + (misty_flat(plain * 520.0, 16) - 0.5) * 0.0018;
+let uv = vec2f(plain.x - to.x * 0.80 * exp(-away * away / max(big * big * 7.0, 1e-7)) * step(0.0001, big), plain.y);
+let year_at = uv.x / 0.0082 + 5.4 * misty_flat(uv * vec2f(21.0, 2.1), 41) + 0.55 * misty_flat(uv * vec2f(70.0, 19.0), 3) + 0.22 * misty_flat(uv * vec2f(160.0, 88.0), 9);
+let year = floor(year_at);
+let slope = year_at - year;
+let jump = lucky(vec3i(i32(year), 7, 29));
+let bunch = lucky(vec3i(i32(floor(year / 3.0 + 0.4 * jump.z)), 17, 43));
+let wind = 0.8 * (misty_flat(vec2f(year * 0.10, uv.y * 4.0), 2) - 0.5) + 0.74 * (bunch.x - 0.5) + 0.07 * (jump.x - 0.5) + 0.20 * (jump.y - 0.5) * (slope - 0.5) + 0.15 * (misty_flat(uv * vec2f(230.0, 90.0), 8) - 0.5) + 0.045 * (misty_flat(uv * vec2f(560.0, 300.0), 18) - 0.5) + 0.07 * (jump.z - 0.5);
+let first = rows(uv.y / 0.032 + wind, 3);
+let d = first.x * 0.032;
+let lasts = smoothstep(0.24, 0.46, misty_flat(vec2f(year * 0.16, first.y * 3.7), 11));
+let wide = (0.0004 + 0.0040 * misty_flat(vec2f(uv.x * 85.0, first.y * 5.1), 19)) * (0.75 + 0.5 * misty_flat(uv * 480.0, 17)) * lasts * (0.35 + 0.65 * coal);
+var crack = (1.0 - smoothstep(wide * 0.72, wide + 0.00018, d)) * step(0.0002, wide);
+let round_ = (1.0 - smoothstep(0.0, 0.0034, d)) * lasts;
+let second = rows(uv.y / 0.011 + 2.2 * wind + 3.0 * jump.z, 9);
+let short_ = step(0.62, luck(vec3i(i32(floor(year * 0.4)), i32(second.y), 77)));
+crack = max(crack, (1.0 - smoothstep(0.0002, 0.0008, second.x * 0.011)) * short_ * 0.75);
+let next = year + 1.0;
+let other = i32(floor(next / 3.0 + 0.4 * lucky(vec3i(i32(next), 7, 29)).z));
+let mine = i32(floor(year / 3.0 + 0.4 * jump.z));
+let apart = step(0.30, luck(vec3i(mine, i32(first.y), 91))) * select(0.0, 1.0, other != mine);
+let gape = (0.0004 + 0.0011 * luck(vec3i(mine, i32(first.y), 93))) * coal;
+crack = max(crack, (1.0 - smoothstep(gape, gape + 0.0003, (1.0 - slope) * 0.0082)) * apart);
+let block = lucky(vec3i(i32(first.y), mine, 33));
+let split = rows(uv.x / 0.046 + 0.9 * misty_flat(uv * vec2f(9.0, 3.0), 51) + 0.16 * misty_flat(uv * vec2f(50.0, 34.0), 53), 61);
+let gapes = 0.0030 * smoothstep(0.44, 0.74, misty_flat(vec2f(split.y * 7.3, uv.y * 8.0), 57)) * (0.35 + 0.65 * coal);
+crack = max(crack, (1.0 - smoothstep(gapes * 0.5, gapes + 0.0004, split.x * 0.046)) * step(0.0004, gapes));
+let own = luck(vec3i(i32(first.y), 13, 5));
+let strong = 0.12 + 0.88 * smoothstep(0.46, 0.68, misty(vec3f(year * 1.7, uv.y * 15.0 + own * 3.0, own * 19.0)));
+let groove = smoothstep(0.66, 0.90, slope) * (1.0 - smoothstep(0.97, 1.0, slope)) * strong;
+var tick = 0.0;
+var fibre = 0.5;
+var crumb = 0.5;
+var line_ = 0.0;
+if (many && near > 0.0) {
+let t = rows(uv.y / 0.0025 + 0.9 * misty_flat(uv * vec2f(420.0, 90.0), 6) + 9.0 * jump.y, i32(year) + 40);
+tick = (1.0 - smoothstep(0.05, 0.24, t.x)) * smoothstep(0.35, 0.95, luck(vec3i(i32(year), i32(t.y), 3))) * near;
+fibre = mix(0.5, misty_flat(uv * vec2f(1300.0, 95.0), 7), fine);
+crumb = mix(0.5, misty_flat(vec2f(uv.x * 820.0 + uv.y * 310.0, uv.y * 560.0 - uv.x * 240.0), 9) * 0.6 + misty_flat(uv * vec2f(1900.0, 1500.0), 12) * 0.4, fine);
+let l = rows(uv.x / 0.0021 + 1.6 * misty_flat(uv * vec2f(60.0, 21.0), 21) + 3.0 * block.y, 5);
+let deep_ = smoothstep(0.40, 0.66, misty(vec3f(l.y * 3.1, uv.y * 62.0, 23.0 + first.y)));
+line_ = (1.0 - smoothstep(0.06, 0.30, l.x)) * deep_ * near;
+}
+var c: Coal;
+let hardly = falls(big * 0.9, big * 1.25, away) * step(0.0001, big);
+crack *= 1.0 - 0.9 * hardly;
+let star = abs(dot(to, vec2f(any.y - 0.5, any.x + 0.2))) / max(length(to), 1e-5);
+crack = max(crack, (1.0 - smoothstep(0.02, 0.10, star)) * hardly * 0.8);
+c.crack = crack;
+c.heat = max(crack, (1.0 - smoothstep(0.0, 0.0055, d)) * lasts * 0.42);
+let inside = falls(big * 0.86, big, away);
+c.knot = inside * step(0.0001, big);
+c.ring = (1.0 - falls(big * 0.55, big * 0.92, away)) * c.knot;
+c.groove = max(groove, line_);
+c.tick = tick;
+c.own = block.z;
+c.top = (0.55 + 0.45 * saturate(slope * 1.3)) * (1.0 - 0.8 * smoothstep(0.62, 0.90, slope) * strong) * (0.10 + 1.05 * smoothstep(0.30, 0.64, crumb * 0.55 + fibre * 0.45)) * (1.0 - 0.7 * round_ * round_);
+c.high = -0.0060 * crack - 0.0026 * round_ * round_ + 0.0015 * strong * (slope * (1.0 - smoothstep(0.70, 0.94, slope)) - 0.4) - 0.0005 * tick + 0.00055 * (fibre - 0.5) + 0.00080 * (crumb - 0.5) - 0.0011 * line_ + (block.x - 0.5) * 0.0016 + (block.x - 0.5) * 0.16 * (uv.x - floor(uv.x / 0.024) * 0.024) + (block.y - 0.5) * 0.14 * (uv.y - floor(uv.y / 0.032) * 0.032);
+let round_it = rows(away / 0.0011 + 0.7 * any.x, 7);
+let loose = (1.0 - falls(big * 0.93, big, away)) * falls(big * 1.06, big * 1.16, away) * step(0.0001, big);
+c.groove = max(mix(c.groove, (1.0 - smoothstep(0.10, 0.34, round_it.x)) * 0.8, c.knot), loose);
+c.high = mix(c.high, 0.0010 * (crumb - 0.5) - 0.0009 * (1.0 - smoothstep(0.08, 0.36, round_it.x)) - 0.004 * crack, c.knot) - 0.0030 * loose;
+return c;
+}
+fn hanging(p: vec3f, up: vec3f, time: f32) -> vec4f {
+let c = floor(p - 0.5);
+var best = vec4f(9.0, 0.0, 0.0, 0.0);
+for (var i = 0; i < 4; i++) {
+let a = c.x + f32(i & 1);
+let b = c.z + f32(i >> 1);
+let row = luck(vec3i(i32(a), 77, i32(b)));
+let runs = step(0.66, row) * step(0.9, up.y);
+let y = p.y + runs * (1.4 + 9.0 * (row - 0.66)) * (time + 0.50 * sin(time * 1.9 + row * 90.0));
+let foot = floor(y - 0.5);
+for (var k = 0; k < 2; k++) {
+let o = vec3f(a, foot + f32(k), b);
+let any = lucky(vec3i(o) + 211);
+let d = vec3f(p.x, y, p.z) - (o + 0.2 + 0.6 * any);
+let r = 0.07 + 0.33 * any.x * any.x * any.x;
+let high = dot(d, up);
+let beside = length(d - up * high);
+let wide = r * (1.0 - 0.45 * smoothstep(-0.2, 1.4, high / r));
+let far = length(vec2f(beside / wide, high / (r * select(1.0, 1.75 + 1.6 * runs, high > 0.0))));
+if (far < best.x) { best = vec4f(far, high / r, r, any.y); }
+}
+}
+return best;
+}
+fn feathers(q: vec2f, seed: i32) -> vec2f {
+let c = floor(q - 0.5);
+var best = vec2f(0.0);
+for (var i = 0; i < 4; i++) {
+let o = c + vec2f(f32(i & 1), f32(i >> 1));
+let any = lucky(vec3i(vec2i(o), seed));
+let d = q - (o + 0.2 + 0.6 * any.xy);
+let turn = any.z * 6.2831853;
+let way = vec2f(cos(turn), sin(turn));
+let along = dot(d, way);
+let beside = dot(d, vec2f(-way.y, way.x));
+let n = (along - abs(beside) * (0.55 + 0.5 * any.x)) * 7.0 + any.y * 5.0;
+let one = luck(vec3i(i32(floor(n)), i32(any.x * 999.0), select(0, 1, beside > 0.0)));
+let reach = max((0.18 + 0.50 * one) * (1.0 - 0.6 * abs(along)), 0.001);
+let barb = falls(0.10, 0.42 - 0.22 * one, abs(fract(n) - 0.5)) * falls(reach * 0.4, reach, abs(beside)) * step(0.33, one);
+let rib = falls(0.0, 0.045, abs(beside)) * falls(0.35, 0.80, abs(along));
+let h = max(barb * (0.45 + 0.55 * one), rib * 0.9) * falls(0.45, 0.85, length(d));
+if (h > best.x) { best = vec2f(h, one); }
+}
+return best;
+}
+fn harmed_by(w: Harm, given: u32, here: vec3f, side: vec3f, up: vec3f, eye: vec3f, long: vec3f, metal: f32, closed: f32, at_edge: f32, near: f32, fine: f32, many: bool, time: f32) -> Harmed {
+var o = Harmed(vec3f(1.0), vec3f(0.0), vec2f(1.0, 0.0), vec2f(1.0, 0.0), 1.0, 0.0, vec3f(0.0), 0.0, 0.0);
+let at = own_place(w, here);
+let kind = select(given, METAL, metal > 0.5);
+let is_metal = kind == METAL || kind == RUST;
+let is_wood = kind == WOOD || kind == UNSAID;
+let is_hide = kind == CLOTH;
+let is_tusk = kind == TUSK;
+let burns = is_wood || is_hide || is_tusk || kind == LEAVES || kind == LEAF || kind == GRASS;
+let along = dot(at, long);
+let a = abs(side - long * dot(side, long));
+let q = at - long * along;
+let flat_ = select(select(q.x + q.y * (1.0 - long.y), q.y + q.z, a.x > max(a.y, a.z)), q.x + q.z, a.y > max(a.x, a.z));
+let end_ = abs(dot(side, long)) > 0.72;
+let uv = select(vec2f(flat_, along), select(at.xy, select(at.xz, at.yz, long.x > 0.5), long.z < 0.5), end_);
+let long_noise = at - long * (along * 0.62);
+let wide = misty(long_noise * 10.0 + 3.0);
+let mid = misty(long_noise * 31.0 + 13.0);
+var small = 0.5;
+if (many && near > 0.0) {
+small = mix(0.5, misty(vec3f(at.x * 0.80 + at.y * 0.52 - at.z * 0.30, at.y * 0.81 - at.x * 0.55 + at.z * 0.20, at.z * 0.90 + at.x * 0.24 + at.y * 0.35) * 118.0), near); }
+let ragged = wide * 0.55 + mid * 0.30 + small * 0.15 - 0.5;
+if (w.much.x > 0.0) {
+var far = 0.0;
+var climbs = 0.0;
+if (w.start.w > 0.0001) {
+let way = here - w.start.xyz;
+far = length(way) / w.start.w;
+climbs = max(dot(way, up), 0.0) / max(length(way), 0.001);
+}
+var b = w.much.x * 1.9 - 0.2 - far * (1.0 - 0.32 * climbs) - ragged * 1.05 - 3.0 * (1.0 - smoothstep(0.0, 0.05, w.much.x));
+let soot = smoothstep(-0.75 - 0.35 * climbs, 0.15, b + ragged * 0.5) * smoothstep(0.0, 0.12, w.much.x);
+let hot = w.much.y;
+if (burns) {
+if (is_tusk) {
+let rises = at - up * dot(at, up);
+let lick = misty(rises * 34.0 + up * (dot(at, up) * 9.0) + 71.0) * 0.65 + misty(rises * 95.0 + up * (dot(at, up) * 26.0) + 73.0) * 0.35 - 0.5;
+b = b - 0.42 + 0.60 * ragged - 0.40 * dot(side, up) + 1.05 * lick;
+let craze = shards(at * vec3f(150.0, 46.0, 150.0) + vec3f(small, mid, small) * 1.6);
+let thin = (1.0 - smoothstep(0.0, 0.030, craze.y)) * smoothstep(0.42, 0.66, craze.z * 0.45 + wide * 0.60) * smoothstep(-0.45, 0.0, b) * near;
+o.tint *= 1.0 - 0.60 * thin;
+o.high -= 0.00008 * thin;
+}
+let toast = smoothstep(-0.55, 0.12, b);
+let roast = smoothstep(-0.12, 0.24, b);
+let black = smoothstep(0.14, 0.40, b);
+let coal = smoothstep(0.30, 0.62, b);
+let ashen = smoothstep(0.75, 1.55, b);
+o.tint *= mix(vec3f(1.0), select(vec3f(0.74, 0.50, 0.30), vec3f(0.86, 0.60, 0.34), is_tusk), toast);
+lay(&o, vec3f(0.052, 0.0215, 0.0085) * (0.5 + 1.0 * mid), select(0.46, 0.24, is_tusk), 0.0, roast * 0.90);
+lay(&o, vec3f(0.0075, 0.0065, 0.0060), select(0.88, 0.55, is_tusk), 0.0, max(black * 0.96, soot * select(0.20, 0.14, is_tusk) * (0.4 + 1.2 * mid)));
+var gap = 0.0;
+var heat = 0.0;
+var dips = 0.0;
+var edge = 0.0;
+var own = 0.5;
+var face = vec3f(0.028, 0.028, 0.030);
+var face_rough = 0.6;
+if (is_wood && coal > 0.0) {
+let c = coal_of(uv, coal, near, fine, many);
+gap = c.crack;
+heat = c.heat * (1.0 - 0.6 * c.top * (1.0 - c.crack));
+own = c.own;
+edge = c.top;
+dips = max(max(c.groove, c.tick * 0.75), (1.0 - c.top) * 0.55);
+o.high += coal * c.high * 1.35;
+let silk = 0.42 + 0.58 * smoothstep(0.30, 0.64, wide * 0.5 + mid * 0.5);
+face = mix(vec3f(0.0046, 0.0036, 0.0030), mix(vec3f(0.074, 0.052, 0.038), vec3f(0.215, 0.158, 0.118), own * own), c.top * silk) * (1.0 - 0.97 * c.groove) * (1.0 - 0.80 * c.tick);
+face_rough = 0.88 - 0.16 * c.top * silk * own;
+let hard = mix(vec3f(0.066, 0.032, 0.016), vec3f(0.250, 0.180, 0.110), c.ring * c.ring * smoothstep(0.35, 0.65, mid)) * (0.30 + 0.9 * small * (0.5 + mid)) * (1.0 - 0.85 * c.groove);
+face = mix(face, hard, c.knot);
+o.open *= 1.0 - coal * (0.62 * c.groove + 0.25 * (1.0 - c.top));
+} else if (is_hide) {
+let bent = vec3f(misty(at * 41.0 + 61.0), misty(at * 41.0 + 63.0), misty(at * 41.0 + 67.0)) * 1.5 + vec3f(small, mid, small) * 0.7;
+let crust = shards(at * 58.0 + bent);
+gap = (1.0 - smoothstep(0.01, 0.03 + 0.14 * mid, crust.y)) * coal * smoothstep(0.55, 0.76, crust.z * 0.5 + wide * 0.6);
+edge = smoothstep(0.25, 0.75, crust.x);
+own = crust.z;
+o.high += toast * (wide - 0.5) * 0.006 + coal * ((0.7 - crust.x) * 0.0024 - 0.0020 * gap);
+face = mix(vec3f(0.014, 0.010, 0.008), vec3f(0.046, 0.030, 0.021), own);
+let tar = smoothstep(0.54, 0.68, mid * 0.6 + wide * 0.4);
+face = mix(face, vec3f(0.012, 0.0065, 0.0040), tar);
+face_rough = mix(0.90, 0.40, tar * (1.0 - 0.7 * gap));
+} else if (is_tusk) {
+let bent = vec3f(misty(at * 33.0 + 61.0), misty(at * 33.0 + 63.0), misty(at * 33.0 + 67.0)) * 1.7;
+let crack = shards(at * vec3f(120.0, 27.0, 120.0) + bent);
+gap = (1.0 - smoothstep(0.0, 0.025 + 0.05 * small, crack.y)) * coal * smoothstep(0.46, 0.74, crack.z * 0.5 + mid * 0.5);
+own = crack.z;
+edge = 0.4;
+o.high -= gap * 0.0016;
+face = mix(vec3f(0.013, 0.011, 0.010), vec3f(0.46, 0.44, 0.40), smoothstep(0.62, 1.05, b + 0.9 * (wide - 0.5) + 0.4 * (mid - 0.5)));
+face_rough = mix(0.42, 0.94, smoothstep(0.62, 1.0, b));
+}
+lay(&o, face, face_rough, 0.0, coal);
+let flakes = smoothstep(0.42, 0.66, small * 0.55 + mid * 0.45 + 0.16 * edge);
+let ash = (ashen * (0.06 + 0.94 * flakes * flakes) * 0.42 * smoothstep(0.40, 0.66, wide) + coal * edge * flakes * 0.12 + coal * smoothstep(0.25, 0.75, dot(side, up)) * (0.35 + 0.5 * flakes)) * (1.0 - gap) * select(0.45, 1.0, is_wood) * (1.0 - 0.88 * smoothstep(0.15, 0.60, w.much.z));
+lay(&o, vec3f(0.36, 0.325, 0.285) * (0.70 + 0.5 * small), 0.93, 0.0, ash);
+lay(&o, vec3f(0.004), 0.95, 0.0, gap * coal * 0.92);
+o.open *= mix(1.0, 0.07, gap * coal) * (1.0 - 0.22 * edge * coal);
+if (hot > 0.0 && is_wood && coal > 0.0) {
+let bed = smoothstep(0.50, 0.84, misty(here * 5.5 + 41.0 + w.what.y) * 0.70 + misty(here.zxy * 15.0 + 5.0) * 0.30 + 0.10 * b + 0.20 * hot - 0.16);
+var t = 0.0;
+if (bed > 0.0) {
+let breath = 0.50 + 0.50 * misty(at * 13.0 + vec3f(0.0, -time * 0.22, time * 0.31));
+let deep = max(max(heat, gap), smoothstep(0.62, 0.95, closed)) * coal;
+let uneven = 0.40 + 0.60 * smoothstep(0.30, 0.70, misty(at.yzx * 150.0 + vec3f(3.0, time * 0.10, 0.0)) * 0.5 + misty(at.zxy * 44.0) * 0.5);
+let ashy = smoothstep(0.455, 0.515, small * 0.40 + 0.35 * misty(at.zxy * 230.0 + 21.0) + 0.25 * mid) * (1.0 - 0.75 * dips) * (1.0 - gap);
+let block_ = 0.45 + 0.75 * own;
+let through = coal * (0.30 + 0.34 * bed) * block_ * (0.42 + 0.70 * dips) * (1.0 - 0.86 * ashy);
+t = hot * (0.74 + 0.26 * breath) * bed * max(through, deep * (0.30 + 0.70 * bed) * uneven);
+lay(&o, vec3f(0.36, 0.34, 0.32) * (0.45 + 0.8 * small), 0.95, 0.0, ashy * smoothstep(0.08, 0.45, bed) * coal * 0.80);
+}
+if (abs(b - 0.56) < 0.20) {
+let strand = misty_flat(vec2f(uv.x * 260.0, uv.y * 24.0), 87) * 0.6 + misty_flat(vec2f(uv.x * 700.0, uv.y * 60.0), 88) * 0.4;
+let rim = (b + 0.16 * (strand - 0.5) - 0.56) / 0.034;
+let line_ = exp(-rim * rim) * smoothstep(0.42, 0.62, wide) * smoothstep(0.42, 0.72, strand) * 0.62 * coal * coal * (0.25 + 0.75 * max(dips, gap));
+t = max(t, hot * line_);
+}
+o.glow += ember(saturate(t));
+}
+} else {
+let hollow = saturate(closed * 1.3 - 0.25);
+let patchy = saturate(soot * (0.10 + 1.05 * smoothstep(0.40, 0.62, mid * 0.55 + wide * 0.30 + small * 0.15) + 0.9 * hollow) + smoothstep(0.1, 0.9, b) * 0.10);
+if (is_metal) {
+let bloom = smoothstep(-0.65, -0.25, b) * (1.0 - smoothstep(0.35, 0.95, b));
+o.tint *= mix(vec3f(1.0), mix(vec3f(1.35, 0.86, 0.46), vec3f(0.62, 0.72, 1.22), smoothstep(-0.25, 0.25, b + 0.8 * (mid - 0.5))), bloom * 0.8);
+let chips = shards(at * 170.0 + vec3f(small, mid, small) * 2.4);
+let scale = smoothstep(0.30, 0.8, b) * smoothstep(0.46, 0.60, chips.z * 0.34 + mid * 0.40 + small * 0.26);
+o.high += scale * 0.0006 + (small - 0.5) * 0.0004 * soot;
+lay(&o, mix(vec3f(0.062, 0.066, 0.076), vec3f(0.098, 0.044, 0.022), smoothstep(0.52, 0.74, small * 0.35 + wide * 0.65)) * (0.60 + 0.5 * chips.z), 0.50, 0.65, scale * 0.60);
+if (hot > 0.0 && b > 1.0) { o.glow += ember(saturate(hot * smoothstep(1.0, 1.75, b) * (0.15 + 0.05 * misty(at * 13.0 + vec3f(0.0, -time * 0.22, time * 0.31))) * (0.55 + 0.9 * mid))); }
+}
+lay(&o, vec3f(0.0085, 0.0075, 0.0070), select(0.92, 0.70, is_metal), select(0.0, 0.35, is_metal), patchy * select(0.94, 0.82, is_metal));
+}
+}
+if (w.much.z > 0.0) {
+let wet = saturate(w.much.z * 1.7 - 0.75 * (0.5 + ragged));
+let drinks = min(select(select(select(0.86, 0.74, is_hide), 0.30, is_tusk), 0.0, is_metal) * (0.50 + 0.72 * smoothstep(0.36, 0.60, misty_flat(vec2f(uv.x * 26.0, uv.y * 3.6), 109) * 0.62 + wide * 0.38 + 0.30 * closed)), 0.93);
+o.tint *= mix(1.0, 1.0 - drinks, wet);
+o.color *= mix(1.0, 1.0 - drinks * 0.6, wet);
+let is_tight = is_metal || is_tusk;
+let seam = smoothstep(0.40, 0.75, closed) * wet;
+let streak = smoothstep(0.42, 0.62, misty_flat(vec2f(uv.x * 62.0, uv.y * 2.4), 95) * 0.7 + 0.3 * mid);
+o.tint *= select(1.0 - 0.42 * streak * wet - 0.40 * seam, 1.0 - 0.15 * seam, is_tight);
+let film = select(mix(0.46, mix(0.36, 0.17, max(streak, seam)), saturate(o.tint.y * 2.5)), select(0.17, 0.09, is_tusk), is_tight);
+o.rough = mix(o.rough, vec2f(0.0, film), wet * 0.90);
+o.level = wet * select(select(select(0.0, 0.62, is_wood), 0.84, is_metal), 0.80, is_tusk);
+o.high *= 1.0 - wet * select(0.12, 0.90, is_tight);
+let g = dot(at, up);
+let c = at - up * g;
+let sways = 0.7 * misty(c * 19.0 + up * (g * 9.0)) + 0.35 * misty(c * 60.0 + up * (g * 31.0));
+let run = misty(c * 52.0 + up * (g * 1.5) + sways);
+if (is_tusk) { o.tint *= 1.0 - wet * (0.16 + 0.30 * smoothstep(0.25, 0.60, closed) + 0.22 * smoothstep(0.50, 0.68, misty_flat(vec2f(uv.x * 120.0, uv.y * 9.0), 113))); }
+let steep_ = 1.0 - smoothstep(0.55, 0.95, abs(dot(side, up)));
+let thread = smoothstep(0.62, 0.72, run) * steep_ * smoothstep(0.35, 0.7, w.much.z) * select(1.0, 0.0, is_wood);
+let bead = smoothstep(0.50, 0.90, misty(c * 33.0 + up * (g * 23.0 + time * 3.1)));
+o.high += thread * (0.0007 + 0.0012 * bead) * wet;
+o.tint *= 1.0 - 0.22 * thread * wet;
+let furrow = misty_flat(vec2f(uv.x * 300.0, uv.y * 3.0), 103);
+let fills = select(0.0, smoothstep(0.56, 0.68, furrow) * smoothstep(0.34, 0.62, misty_flat(vec2f(uv.x * 90.0, uv.y * 7.0 + time * 0.35), 107)), is_wood) * steep_ * wet;
+o.high *= 1.0 - 0.7 * fills;
+o.high += fills * 0.00035;
+o.tint *= 1.0 - 0.30 * fills;
+o.rough = mix(o.rough, vec2f(0.0, 0.07), fills * 0.9);
+var drop = 0.0;
+if (many && near > 0.0) {
+if (is_tight) {
+let one = hanging(at * 122.0, up, time);
+drop = (1.0 - smoothstep(0.80, 1.0, one.x)) * step(select(0.30, 0.55, is_tusk), one.w) * near * smoothstep(0.1, 0.5, w.much.z);
+o.high += drop * sqrt(max(1.0 - one.x * one.x, 0.0)) * one.z * 0.0046;
+let gathers = falls(-0.75, 0.35, one.y) * (1.0 - smoothstep(0.55, 0.95, one.x));
+o.tint *= mix(1.0, mix(0.50, 1.30, gathers), drop);
+let spot = smoothstep(0.30, 0.42, one.y) * falls(0.58, 0.72, one.y) * falls(0.40, 0.62, one.x);
+o.color += (vec3f(0.20, 0.235, 0.27) * gathers + vec3f(0.75, 0.80, 0.86) * spot) * drop;
+let few = hanging(at * 330.0 + 5.0, up, 0.0);
+let bead_ = (1.0 - smoothstep(0.75, 1.0, few.x)) * step(select(0.60, 0.74, is_tusk), few.w) * (1.0 - drop) * near * smoothstep(0.2, 0.6, w.much.z);
+o.high += bead_ * sqrt(max(1.0 - few.x * few.x, 0.0)) * few.z * 0.0015;
+o.color += (vec3f(0.16, 0.19, 0.22) * falls(-0.75, 0.35, few.y) + vec3f(0.50, 0.54, 0.58) * smoothstep(0.30, 0.42, few.y) * falls(0.40, 0.62, few.x)) * bead_;
+drop = max(drop, bead_);
+}
+}
+let smooth_ = max(thread * wet, drop);
+o.rough = mix(o.rough, vec2f(0.0, 0.055), smooth_ * 0.92);
+o.metal = mix(o.metal, vec2f(0.0, 0.0), smooth_ * select(0.0, 0.45, is_metal));
+}
+if (w.much.w > 0.0) {
+let edge = at_edge * (0.12 + 1.10 * smoothstep(0.43, 0.62, wide * 0.40 + mid * 0.38 + small * 0.22)) * (0.62 + 0.38 * smoothstep(-0.6, 0.5, dot(side, up))) * select(1.0, 0.25 + 0.95 * smoothstep(0.46, 0.60, small * 0.6 + mid * 0.4), is_wood);
+let ridges = select(0.0, misty_flat(vec2f(uv.x * 230.0, uv.y * 8.0), 99) - 0.5, is_wood);
+let c = w.much.w * 1.30 - 0.72 + 0.80 * edge + 0.50 * max(dot(side, up), 0.0) + select(select(0.0, 0.05, is_tusk), 0.06, is_metal) - 0.35 * closed + 0.30 * ridges - 0.85 * ragged
++ (1.0 - w.much.w) * (2.5 * (wide - 0.5) + 0.7 * (small - 0.5) + select(0.0, 0.26, is_metal));
+let dot_ = (1.0 - near) / 40.0;
+let sharp = 1.0 - smoothstep(0.00045, 0.0011, dot_);
+let dust = mix(0.5, misty(at * 460.0) * 0.6 + misty(at.zxy * 1100.0) * 0.4, sharp);
+let grows = c + (1.0 - w.much.w) * 1.3 * (dust - 0.5);
+let begun = smoothstep(-0.25, 0.12 + 0.23 * w.much.w, grows) * smoothstep(0.0, 0.06, w.much.w);
+let rime = smoothstep(0.06, 0.62 + 0.22 * w.much.w, grows);
+var one = vec2f(0.0);
+var two = vec2f(0.0);
+if (sharp > 0.0) {
+let a_ = abs(side);
+let lies = select(select(here.xy, here.zy, a_.x > a_.z), here.xz, a_.y > max(a_.x, a_.z)) + w.what.y * 0.37 + vec2f(mid, small) * 0.003;
+one = feathers(lies * 85.0, 3) * sharp;
+if (many) { two = feathers(lies * 210.0 + 7.0, 5) * sharp; }
+}
+let crystals = saturate(max(one.x, two.x * 0.8)) * smoothstep(0.05, 0.55, rime);
+let hem = pow(1.0 - saturate(dot(eye, side)), 3.0) * smoothstep(0.02, 0.45, rime);
+let patch_ = smoothstep(0.42, 0.60, wide * 0.35 + mid * 0.40 + dust * 0.25 + 0.45 * min(rime, 0.36) - select(0.05, 0.155, is_metal) + 0.25 * edge);
+let covers = saturate(patch_ * begun * (0.02 + 0.13 * dust + select(0.0, 0.30, is_metal)) + patch_ * rime * (0.22 + 0.70 * dust) + crystals * 0.45 + hem * select(0.5, 0.25, is_metal));
+o.rough = mix(o.rough, vec2f(0.0, select(select(0.34, 0.92, is_hide), 0.62, is_metal)), begun * select(select(0.45, 0.90, is_hide), 0.85 * patch_, is_metal));
+o.tint *= mix(vec3f(1.0), vec3f(0.80, 0.87, 0.95), begun * 0.7);
+lay(&o, mix(vec3f(0.56, 0.67, 0.78), vec3f(0.92, 0.95, 0.98), saturate(rime * 0.7 + 0.5 * (dust - 0.3) + crystals * 0.6 + hem)), mix(0.68, 0.40, crystals), 0.0, covers * select(0.94, 0.66 + 0.40 * smoothstep(0.35, 0.60, dust), is_metal));
+o.glow *= 1.0 - covers;
+o.high += near * (rime * (dust - 0.5) * 0.0009 + crystals * 0.0007);
+let spark = step(0.945, luck(vec3i(floor(at * 900.0)))) * smoothstep(0.10, 0.45, rime) * sharp;
+o.rough = mix(o.rough, vec2f(0.0, 0.06), spark);
+o.color += vec3f(0.55, 0.62, 0.70) * spark * 1.7;
+o.high *= 1.0 - 0.45 * covers;
+o.soft = covers * 0.85;
+o.open = mix(o.open, 1.0, covers * 0.6);
+}
+return o;
 }
 "#
 
@@ -795,6 +1613,7 @@ fn heavens(way: vec3f, with_stars: bool) -> vec3f {
     light = with_streaks(light, way, smoothstep(0.0, 0.22, frame.tone.z) * (1.0 - night));
   }
   if (frame.tone.z > 0.0) { light = with_clouds(light, way, frame.tone.z); }
+  // painted sky here
   return light;
 }
 "#
@@ -895,6 +1714,248 @@ fn shadow_place(rel: vec3f) -> vec4f {
 }
 "#
 
+pub const LEAF_WGSL: str = r#"// Leaves that live through the year, for a cutout whose material is called season_leaves. Behind frame.wgsl and wind.wgsl, where the pictures are bound.
+// The same in the picture, in the depth before it and in the shadow. After a change: node kit/plain/make-shader.mjs
+//
+// Its pictures have the twig in summer in their upper half and the same twig in spring in the lower one. In the second picture blue says when the
+// turn of each leaf comes, 0 for wood and buds, and alpha how far along the leaf a point is. Both are smooth, so that small sizes stay right.
+
+// The year of a thing: 0 and 1 midwinter, 0.5 summer. It stands above the thing's kind and seed, and nothing there is summer (thing_bytes in plain.blood).
+fn year_of(kind: f32) -> f32 { return fract(f32(u32(kind) >> 12u) / 4096.0 + 0.5); }
+
+// A number from 0 to 1 for a point of one size of the picture, another one on each twig. In whole numbers, so that every card gets the same.
+fn leaf_edge_in(uv: vec2f, size: f32, wide: f32, card: f32) -> f32 {
+  let point = vec2u(vec2i(floor(uv * wide / exp2(size)))) + vec2u(u32(card * 4093.0), u32(size));
+  var h = point.x * 374761393u + point.y * 668265263u;
+  h = (h ^ (h >> 13u)) * 1274126177u;
+  return f32((h ^ (h >> 16u)) & 65535u) / 65535.0;
+}
+// Between two sizes it goes over from the one to the other, or a whole band of leaves would change at once while one walks. Two numbers mixed are more often
+// near the middle than one alone; what follows makes them even again (Wyman and McGuire 2017, hashed alpha testing).
+fn leaf_edge(uv: vec2f, size: f32, wide: f32, card: f32) -> f32 {
+  let low = floor(max(size, 0.0));
+  let share = max(size, 0.0) - low;
+  let z = mix(leaf_edge_in(uv, low, wide, card), leaf_edge_in(uv, low + 1.0, wide, card), share);
+  let m = min(share, 1.0 - share);
+  let d = max(2.0 * m * (1.0 - m), 0.000001);
+  if (z < m) { return z * z / d; }
+  if (z > 1.0 - m) { return 1.0 - (1.0 - z) * (1.0 - z) / d; }
+  return (z - 0.5 * m) / (1.0 - m);
+}
+
+// 0xRRGGBB as light.
+fn unpacked(c: f32) -> vec3f { let n = u32(max(c, 0.0)); return pow(vec3f(f32((n >> 16u) & 255u), f32((n >> 8u) & 255u), f32(n & 255u)) / 255.0, vec3f(2.2)); }
+
+// How light a point of a leaf is beside the rest of it: what is left of the green when its colour goes.
+fn drawn_on(green: vec3f) -> f32 { return clamp(dot(green, vec3f(0.3, 0.6, 0.1)) / 0.115, 0.45, 1.9); }
+// To yellow (0) or to red (1): each twig its own way, and its leaves a little apart.
+fn hue_of(own: f32, card: f32) -> f32 { return 0.5 + 0.5 * sin(own * 5.0 + card * 61.0); }
+const WITHERED = vec3f(0.42, 0.33, 0.36);
+// A brown leaf of last year, as it is at the end of autumn.
+fn withered(summer: vec3f, own: f32, leaf: vec3f, full: f32) -> vec4f {
+  let any = hue_of(own, leaf.x);
+  let base = unpacked(leaf.z) * drawn_on(summer);
+  return vec4f(mix(base * mix(vec3f(1.10, 1.48, 0.85), vec3f(0.88, 0.52, 0.50), any), base * WITHERED, 0.85), full);
+}
+
+// What one sees of a twig at a place in its pictures. `leaf`: the card's own turn 0 to 1, the year, the colour of autumn. In w how much covers: below a half it is a hole.
+fn leaf_look(uv: vec2f, leaf: vec3f) -> vec4f { return leaf_look_at(uv, leaf, dpdx(uv), dpdy(uv)); }
+fn leaf_look_at(uv: vec2f, leaf: vec3f, across: vec2f, down: vec2f) -> vec4f {
+  // a long bare shoot has its place in the lower half of the picture. While there are leaves it is hidden among them
+  let shoot = uv.y > 0.501;
+  if (shoot && leaf.y >= 0.34 + 0.08 * leaf.x && leaf.y < 0.72 + 0.10 * leaf.x) { return vec4f(0.0); }
+  let wide = f32(textureDimensions(color_picture).x);
+  let size = 0.5 * log2(max(max(dot(across, across), dot(down, down)) * wide * wide, 1.0));
+  // In a smaller size of the picture a point covers only a part. One edge for all would fill a spray or lose it, and a crown would be blocks: so far away
+  // each point has an edge of its own, by chance but always the same, and as many are left as are covered. It is tied to the leaf, not to the screen.
+  let edge_at = mix(0.5, 0.06 + 0.88 * leaf_edge(uv, size, wide, leaf.x), smoothstep(0.7, 2.2, size));
+  let shift = 0.5 - edge_at;
+  // a little sharper than the card would take it: a crown lives from the teeth at its edge
+  let summer = textureSampleGrad(color_picture, pictures, uv, across * 0.7, down * 0.7);
+  let full = summer.a + shift;
+  let year = leaf.y;
+  // most games stay here
+  if (year >= 0.46 && year < 0.62) { return vec4f(summer.rgb, full); }
+
+  let says = textureSampleGrad(surface_picture, pictures, uv, across, down);
+  let below = vec2f(uv.x, select(uv.y + 0.5, uv.y, shoot));
+  let spring = textureSampleGrad(color_picture, pictures, below, across * 0.6, down * 0.6);
+  let spring_says = textureSampleGrad(surface_picture, pictures, below, across, down);
+  let is_leaf = says.b > 0.04;
+  // when its turn comes: first by the card, then by the leaf on it, on every other card the other way round
+  var own = saturate(says.b * 1.0625);
+  if (fract(leaf.x * 97.0) > 0.5) { own = 1.0 - own; }
+  let turn = 0.62 * leaf.x + 0.38 * own;
+  let any = hue_of(own, leaf.x);
+  // the twig without leaves is the one of spring, and a leaf that is gone shows what was behind it
+  // in winter's light a twig is greyer than in the hand
+  let twig = mix(spring.rgb, vec3f(dot(spring.rgb, vec3f(0.3, 0.6, 0.1))), 0.75) * vec3f(0.66, 0.70, 1.15);
+  // A twig is a line. By chance for each point it would fall into dots, so here the chance is for the whole card: far away fewer of them are there, and on each the
+  // twigs are as wide as a point and hang together.
+  let texels = exp2(size);
+  let there = shoot || fract(leaf.x * 613.7) < clamp(1.4 / texels, 0.02, 1.0);
+  let line_at = clamp(2.3 / texels, 0.04, 0.5);
+  var bare = vec4f(twig, select(0.0, 0.5 + spring.a - line_at, there && spring_says.b <= 0.04));
+  if (shoot) { return bare; }
+
+  if (year >= 0.20 && year < 0.46) {
+    let opens = 0.25 + 0.11 * turn;
+    let grown = smoothstep(opens, opens + 0.055, year);
+    // the last brown ones hang on until the buds push them off
+    if (is_leaf && turn > 0.93 && year < opens - 0.02) { return select(bare, withered(summer.rgb, own, leaf, full), full >= 0.5); }
+    // on each twig by itself the wood of spring gives way to that of summer
+    if (!is_leaf && year > 0.40 + 0.06 * leaf.x) { return vec4f(summer.rgb, full); }
+    if (spring_says.b > 0.04 && year > opens - 0.04 && grown < 0.7) { bare = vec4f(spring.rgb, spring.a + shift); }
+    if (!is_leaf || grown <= 0.0 || says.a > grown * 1.02) { return bare; }
+    let fresh = 1.0 - smoothstep(opens + 0.05, 0.46, year);
+    let c = vec4f(summer.rgb * mix(vec3f(1.0), vec3f(1.75, 1.50, 0.80), fresh), full);
+    return select(bare, c, c.a >= 0.5);
+  }
+
+  // autumn and winter. A few brown ones hang on until the buds push them off, as on real oaks
+  let turns = 0.64 + 0.19 * turn;
+  let stays = turn > 0.93;
+  let falls = turns + 0.07 + 0.07 * any;
+  let winter = year < 0.20;
+  if (!is_leaf) { return select(bare, vec4f(summer.rgb, full), !winter && year < 0.72 + 0.10 * leaf.x && full >= 0.5); }
+  if ((winter || year > falls) && !stays) { return bare; }
+  if (winter) { return select(bare, withered(summer.rgb, own, leaf, full), full >= 0.5); }
+  let edge = 0.018 * (1.0 - says.a);
+  let gold = smoothstep(turns, turns + 0.065, year + edge);
+  let brown = smoothstep(turns + 0.05, turns + 0.17, year);
+  // its veins and spots stay, and each leaf leans to yellow or to red
+  let detail = drawn_on(summer.rgb);
+  let base = unpacked(leaf.z);
+  let bright = base * mix(vec3f(1.10, 1.48, 0.85), vec3f(0.88, 0.52, 0.50), any);
+  var c = mix(summer.rgb, bright * detail, gold);
+  c = mix(c, base * WITHERED * detail, brown * 0.85);
+  let a = full;
+  return select(bare, vec4f(c, a), a >= 0.5);
+}
+
+// Whether there is anything of a twig at a place: leaf_look(uv, leaf).a >= 0.5, with as few looks into the pictures as the time of year allows, for a pass that
+// asks for no colour. The depth before the picture has to say exactly what the picture says.
+fn leaf_covers(uv: vec2f, leaf: vec3f) -> bool { return leaf_is(uv, leaf, true); }
+// The same for a shadow, which may be a little coarser: not along the slope of the leaf, and without going over softly from one chance to the next. A point of the
+// sun's map covers the same piece of the world while one walks, and so does that of a lamp that stands. With a lamp one carries it changes, and the soft edge hides it.
+fn leaf_shades(uv: vec2f, leaf: vec3f) -> bool { return leaf_is(uv, leaf, false); }
+
+// One look into a picture: along the slope of the leaf, or as if it faced the map, which is cheaper.
+fn leaf_seen(picture: texture_2d<f32>, uv: vec2f, across: vec2f, down: vec2f, size: f32, exact: bool) -> vec4f {
+  if (exact) { return textureSampleGrad(picture, pictures, uv, across, down); }
+  return textureSampleLevel(picture, pictures, uv, size);
+}
+fn leaf_is(uv: vec2f, leaf: vec3f, exact: bool) -> bool {
+  // a card allows these two only before anything is decided
+  let across = dpdx(uv); let down = dpdy(uv);
+  let year = leaf.y;
+  // while buds open it takes all of the looks
+  if (year >= 0.20 && year < 0.46) { return leaf_look_at(uv, leaf, across, down).a >= 0.5; }
+  let shoot = uv.y > 0.501;
+  if (shoot && year >= 0.34 + 0.08 * leaf.x && year < 0.72 + 0.10 * leaf.x) { return false; }
+  let wide = f32(textureDimensions(color_picture).x);
+  let size = 0.5 * log2(max(max(dot(across, across), dot(down, down)) * wide * wide, 1.0));
+  let winter = year < 0.20;
+  // the first leaf of this card falls no earlier, its wood goes no earlier, and its last leaf falls no later
+  let whole = !winter && year < min(0.7099 + 0.1178 * leaf.x, 0.72 + 0.10 * leaf.x);
+  let over = (winter || year > 0.8523 + 0.1178 * leaf.x) && leaf.x < 0.887;
+  if (!shoot && !over) {
+    var chance = 0.0;
+    if (exact) { chance = leaf_edge(uv, size, wide, leaf.x); } else { chance = leaf_edge_in(uv, floor(size + 0.5), wide, leaf.x); }
+    let shift = 0.5 - mix(0.5, 0.06 + 0.88 * chance, smoothstep(0.7, 2.2, size));
+    if (leaf_seen(color_picture, uv, across * 0.7, down * 0.7, size, exact).a + shift >= 0.5) {
+      if (whole) { return true; }
+      let says = leaf_seen(surface_picture, uv, across, down, size, exact);
+      if (says.b > 0.04) {
+        var own = saturate(says.b * 1.0625);
+        if (fract(leaf.x * 97.0) > 0.5) { own = 1.0 - own; }
+        let turn = 0.62 * leaf.x + 0.38 * own;
+        if (turn > 0.93 || (!winter && year <= 0.64 + 0.19 * turn + 0.07 + 0.07 * hue_of(own, leaf.x))) { return true; }
+      } else if (!winter && year < 0.72 + 0.10 * leaf.x) { return true; }
+    } else if (year >= 0.46 && year < 0.62) { return false; }
+  }
+  // what is left is the bare twig, a line
+  let texels = exp2(size);
+  if (!shoot && fract(leaf.x * 613.7) >= clamp(1.4 / texels, 0.02, 1.0)) { return false; }
+  let below = vec2f(uv.x, select(uv.y + 0.5, uv.y, shoot));
+  if (0.5 + leaf_seen(color_picture, below, across * 0.6, down * 0.6, size, exact).a - clamp(2.3 / texels, 0.04, 0.5) < 0.5) { return false; }
+  return leaf_seen(surface_picture, below, across, down, size, exact).b <= 0.04;
+}
+"#
+
+pub const LEAF_SHADOW_WGSL: str = r#"// The shadow of leaves that live through the year: it sways with them and gets thin as they fall. Behind frame.wgsl, wind.wgsl, the sun's CAST_WGSL or
+// lamp_cast.wgsl, and leaf.wgsl. After a change: node kit/plain/make-shader.mjs
+
+struct LeafPoint {
+  @builtin(position) at: vec4f,
+  @location(0) uv: vec2f,
+  @location(1) @interpolate(flat) leaf: vec3f,
+}
+
+@vertex fn vs(@location(0) corner: vec3f, @location(2) uv: vec2f, @location(4) shine: vec4f,
+              @location(5) x: vec4f, @location(6) y: vec4f, @location(7) z: vec4f, @location(9) surface: vec4f) -> LeafPoint {
+  let c = vec4f(corner, 1.0);
+  let still = vec3f(dot(x, c), dot(y, c), dot(z, c));
+  let foot = vec3f(x.w, y.w, z.w);
+  let place = still + swayed(corner, foot, still.y - foot.y, shine.x, sway_of(surface.w)).xyz;
+  return LeafPoint(shadow_place(place), uv, vec3f(shine.y, year_of(surface.z), shine.z));
+}
+
+@fragment fn fs(p: LeafPoint) {
+  if (!leaf_shades(p.uv, p.leaf)) { discard; }
+}
+"#
+
+pub const PAINTED_SKY_WGSL: str = r#"// The game's own sky (painted.blood), in place of what heavens.wgsl works out. Behind air.wgsl; stands before heavens.wgsl in the two
+// shaders that show it, with GROUP put in. After a change: node kit/plain/make-shader.mjs
+
+@group(GROUP) @binding(0) var sky_picture: texture_2d<f32>;
+@group(GROUP) @binding(1) var sky_look: sampler;
+
+// `fine`: for the eye, and not for what a mirror sees.
+fn painted_over(light: vec3f, way: vec3f, fine: bool) -> vec3f {
+  let wide = vec2f(textureDimensions(sky_picture));
+  // how many of its points go on one of the picture's, for its smaller sizes
+  let points = select(1.0 / 362.0, length(frame.up.xyz) * 2.0 * frame.size.w / 6.2831853, fine) * wide.x;
+  let level = min(log2(max(points, 1.0)), f32(textureNumLevels(sky_picture)) - 1.0);
+  let edge = 0.5 * exp2(ceil(level)) / wide.y;
+  let from_top = acos(clamp(way.y, -1.0, 1.0)) * frame.painted[0].w;
+  let uv = vec2f(painted_round(way), clamp(from_top, min(edge, 0.5), 1.0 - min(edge, 0.5)));
+  var seen = textureSampleLevel(sky_picture, sky_look, uv, level).rgb * frame.painted[0].z;
+  // the land fades into the air's colour, so just above the horizon the sky has it too. Below there is nothing painted
+  let hazy = frame.more.y > 0.0 || frame.ahead.w > 0.0;
+  seen = mix(painted_air(way), seen, smoothstep(-0.002, select(0.002, 0.07, hazy), way.y));
+  return mix(light, seen, frame.painted[0].x);
+}
+"#
+
+pub const SCREEN_WGSL: str = r#"struct Display {
+  @builtin(position) at: vec4f,
+  @location(0) uv: vec2f,
+  @location(2) place: vec3f,
+  @location(1) @interpolate(flat) light: vec4f,
+}
+@group(2) @binding(0) var feed: texture_2d<f32>;
+@group(2) @binding(1) var smooth_feed: sampler;
+
+@vertex fn vs(@builtin(vertex_index) i: u32, @location(0) middle: vec4f,
+              @location(1) right: vec4f, @location(2) up: vec4f, @location(3) light: vec4f) -> Display {
+  let x = select(-1.0, 1.0, i == 1u || i == 2u || i == 4u);
+  let y = select(1.0, -1.0, i == 0u || i == 1u || i == 3u);
+  let place = middle.xyz + x * right.xyz + y * up.xyz;
+  return Display(frame.matrix * vec4f(place, 1.0), vec2f(0.5 + x * 0.5, 0.5 - y * 0.5), place, light);
+}
+
+@fragment fn fs(p: Display) -> @location(0) vec4f {
+  let feed_light = textureSample(feed, smooth_feed, p.uv).rgb;
+  // Fade before the rows grow finer than two pixels and beat against the display.
+  let row = p.uv.y * f32(textureDimensions(feed).y) * 0.25;
+  let lines = p.light.w * (1.0 - smoothstep(0.25, 0.5, fwidth(row)));
+  let scan = 1.0 - lines * (0.5 + 0.5 * cos(row * 6.2831853));
+  return vec4f(min(in_haze(feed_light * p.light.rgb * scan, p.place), vec3f(20000.0)), 1.0);
+}
+"#
+
 pub const SEA_WGSL: str = r#"// Water up to the horizon, laid over the finished picture: it reads how far away things are, so whatever stands in it gets a
 // shore. Behind frame.wgsl, the sun's functions, air.wgsl and heavens.wgsl. After a change: node kit/plain/make-shader.mjs
 
@@ -991,7 +2052,7 @@ fn water_at(s: Spot) -> vec4f {
   let clear = max(frame.sea_at.z, 0.05);
   let cover = 1.0 - exp(-deep / clear * 1.6);
 
-  let shade = sun_shadow(place, vec3f(0.0, 1.0, 0.0), s.at.xy);
+  let shade = sun_shadow(place, vec3f(0.0, 1.0, 0.0), s.at.xy) * cloud_shade(place);
   let day = sun.sun_light.rgb / PI * max(sun.to_sun.y, 0.05) * shade + ambient_from(vec3f(0.0, 1.0, 0.0));
   // light comes through the tops of the waves
   let through = 0.8 + 0.9 * saturate(slope.x * 2.0 + slope.y);
@@ -1043,11 +2104,11 @@ fn water_at(s: Spot) -> vec4f {
 pub const SHADE_WGSL: str = r#"// The shadow pass: only where the corners are. Behind frame.wgsl, wind.wgsl and the sun's CAST_WGSL or lamp_cast.wgsl. After a change:
 // node kit/plain/make-shader.mjs
 
-@vertex fn vs(@location(0) corner: vec3f, @location(2) uv: vec2f, @location(5) x: vec4f, @location(6) y: vec4f, @location(7) z: vec4f, @location(9) surface: vec4f) -> @builtin(position) vec4f {
+@vertex fn vs(@location(0) corner: vec3f, @location(2) uv: vec2f, @location(4) shine: vec4f, @location(5) x: vec4f, @location(6) y: vec4f, @location(7) z: vec4f, @location(9) surface: vec4f) -> @builtin(position) vec4f {
   let c = vec4f(corner, 1.0);
   let still = vec3f(dot(x, c), dot(y, c), dot(z, c));
   let foot = vec3f(x.w, y.w, z.w);
-  return shadow_place(still + swayed(corner, foot, still.y - foot.y, uv.y, sway_of(surface.w)).xyz);
+  return shadow_place(still + swayed(corner, foot, still.y - foot.y, mark_of(uv.y, shine.x), sway_of(surface.w)).xyz);
 }
 "#
 
@@ -1241,7 +2302,7 @@ fn puffs(p: vec2f, which: u32) -> f32 {
     let cover = smoothstep(0.15, 0.75, thick * 1.35 * (1.0 - off * off)) * p.look.y * free;
     // a ball of air: lit from where the sun is
     let n = normalize(frame.right.xyz * p.spot.x + frame.up.xyz * p.spot.y - normalize(p.place) * 0.9);
-    let day = sun.sun_light.rgb / PI * (dot(n, sun.to_sun.xyz) * 0.35 + 0.5) + ambient_from(n);
+    let day = sun.sun_light.rgb / PI * (dot(n, sun.to_sun.xyz) * 0.35 + 0.5) * cloud_shade(p.place) + ambient_from(n);
     return vec4f(in_haze(p.light * day, p.place), cover * 0.85);
   }
   if (is_fan) {
@@ -1650,6 +2711,8 @@ pub const THING_WGSL: str = r#"// The things. Behind frame.wgsl, wind.wgsl, the 
 
 // Only for solids whose normal map is already on the card.
 const PAINTED = false;
+// painted light, in shaders of its own (own_light.blood)
+const BRUSH = false;
 
 @group(2) @binding(0) var color_picture: texture_2d<f32>;
 @group(2) @binding(1) var normal_picture: texture_2d<f32>;
@@ -1712,7 +2775,8 @@ struct Point {
   let c = vec4f(corner, 1.0);
   let still = vec3f(dot(x, c), dot(y, c), dot(z, c));
   let foot = vec3f(x.w, y.w, z.w);
-  let wind = swayed(corner, foot, still.y - foot.y, uv.y, sway_of(surface.w));
+  let mark = mark_of(uv.y, shine.x);
+  let wind = swayed(corner, foot, still.y - foot.y, mark, sway_of(surface.w));
   let place = still + wind.xyz;
   // the thing's own sides; a normal is stretched the other way round than a place
   let a = vec3f(x.x, y.x, z.x);
@@ -1730,7 +2794,8 @@ struct Point {
   out.normal = n + vec3f(0.45, 0.0, 0.3) * (wind.w * length(n));
   out.color = paint.rgb * color.rgb;
   // a shape shines in its colour, a model where it was made to
-  out.glow = select(shine.rgb * color.rgb * MADE_TO_SHINE * max(1.0 + color.a, 0.0), out.color * max(color.a, 0.0), plain);
+  let glowing = shine.rgb;
+  out.glow = select(select(glowing, vec3f(0.0), shine.x <= WIND_MARK) * color.rgb * MADE_TO_SHINE * max(1.0 + color.a, 0.0), out.color * max(color.a, 0.0), plain);
   // a mark for the wind is no place in a picture
   out.uv = select(uv, vec2f(uv.x, -1.0), uv.y <= WIND_MARK);
   out.surface = select(vec2f(paint.a, shine.a), surface.xy, plain);
@@ -1738,7 +2803,7 @@ struct Point {
   out.half_size = long * 0.5;
   // a corner without pictures may say what it is made of where its place in them would stand
   // surface.w: what it is made of, 0 to 31, 32 when unshaded, 64 when it opens, and its sway from 128 on (thing_bytes in plain.blood)
-  out.kind = vec4u(u32(surface.z) & 3u, max(u32(surface.w) & 31u, select(0u, u32(max(-uv.x - 1.0, 0.0)), uv.y < -0.5)), u32(surface.z) >> 2u, (u32(surface.w) >> 5u) & 3u);
+  out.kind = vec4u(u32(surface.z) & 3u, max(u32(surface.w) & 31u, select(0u, u32(max(-uv.x - 1.0, 0.0)), uv.y < -0.5)), (u32(surface.z) >> 2u) & 1023u, (u32(surface.w) >> 5u) & 3u);
   out.side_x = a / long.x;
   out.side_y = b / long.y;
   out.side_z = d / long.z;
@@ -1867,6 +2932,49 @@ fn lit(s: Surface, even: vec4f, view: vec3f, place: vec3f, shade: f32, flat_: ve
   return direct_light(s, view, sun.to_sun.xyz, sun.sun_light.rgb * shade) + from_everywhere(s, view) + lamps;
 }
 
+// How much of the usual light a surface keeps with `painted_light`: all of it where it is glass, smooth, wet or metal, none where it is matt.
+fn keeps(s: Surface) -> f32 {
+  if (!BRUSH || s.metallic < 0.0) { return 1.0; }
+  return max(1.0 - smoothstep(0.35, 0.5, s.roughness), smoothstep(0.3, 0.6, s.metallic));
+}
+
+// Light as a painter lays it: a warm side, a cool side and a soft edge between them, and nothing that shines.
+fn brushed(s: Surface, place: vec3f, shade: f32, flat_: vec3f, turn: f32) -> vec3f {
+  let warm = smoothstep(-0.14, 0.92, dot(s.normal, sun.to_sun.xyz)) * shade;
+  // the edge of the light has a colour of its own, as where wet paint runs together
+  let edge = warm * (1.0 - warm) * 4.0;
+  let sunny = sun.sun_light.rgb / PI;
+  let cool = ambient_from(vec3f(0.0, 1.0, 0.0)) * mix(vec3f(0.84, 0.93, 1.22), vec3f(1.0), warm) * (0.80 + 0.20 * s.normal.y) * mix(0.62, 1.0, s.occlusion);
+  // lamps reach as far as in `lit`, with the same soft edge as the sun
+  var given = vec3f(0.0);
+  for (var i = 0u; i < u32(frame.nebula.w); i++) {
+    let lamp = frame.lamps[i * 2u];
+    let way = lamp.xyz - place;
+    if (dot(way, way) >= lamp.w * lamp.w) { continue; }
+    let far = length(way);
+    let left = clamp(1.0 - pow(far / lamp.w, 4.0), 0.0, 1.0);
+    let light = frame.lamps[i * 2u + 1u];
+    let side = smoothstep(-0.14, 0.92, dot(s.normal, way / max(far, 0.001)));
+    if (left > 0.0 && side > 0.0) { given += light.rgb * (left * left / (far * far + light.w * light.w + 0.15) * lamp_shadow(i, place, flat_, turn) * side / PI); }
+  }
+  // in `lit` much of a lamp's spot on matt ground is gloss. Here paint has to show it: twice the light, more of its colour, a higher end
+  given = mix(given, vec3f(dot(given, vec3f(0.33))), 0.15) * 2.0;
+  given /= 1.0 + max(given.r, max(given.g, given.b)) / 0.8;
+  return s.albedo * (sunny * warm * 0.92 + cool * (1.0 - 0.25 * warm) + sunny * vec3f(1.05, 0.70, 0.52) * edge * 0.07 + given * mix(1.0, s.occlusion, 0.7));
+}
+
+// The light on a surface, painted or not. `nook`: how much of the sun a narrow corner leaves, finer than a shadow map can tell.
+fn light_on(s: Surface, even: vec4f, view: vec3f, place: vec3f, shade: f32, nook: f32, flat_: vec3f, turn: f32) -> vec3f {
+  let keep = keeps(s);
+  if (keep >= 1.0) { return lit(s, even, view, place, shade * nook, flat_, turn); }
+  let soft = brushed(s, place, shade, flat_, turn);
+  if (keep <= 0.0) { return soft; }
+  return mix(soft, lit(s, even, view, place, shade * nook, flat_, turn), keep);
+}
+
+// Looks into the sun's shadow maps: four are enough for the broad edge of painted light.
+fn sun_looks(s: Surface) -> i32 { return select(i32(sun.maps.y), min(4, i32(sun.maps.y)), keeps(s) <= 0.0); }
+
 // Points are thrown away last, after everything is worked out: with a loop after a discard Safari can make NaN of what the shader
 // gives, which shows as bright dots. A hole in a cutout comes back with a negative alpha.
 @fragment fn fs(incoming: Point, @builtin(front_facing) front_face: bool) -> @location(0) vec4f {
@@ -1921,6 +3029,8 @@ fn light_at(p: Point) -> vec4f {
   let near = 1.0 - clamp(pixel * 40.0, 0.0, 1.0);
   let fine = 1.0 - clamp(pixel * 90.0, 0.0, 1.0);
   var made = Made(vec3f(1.0), vec4f(0.0), 0.0, 1.0, 0.0, 1.0);
+  // painted light: matt things without relief, and without the grain that nothing but plain paint and single leaves have
+  let matt = BRUSH && p.surface.x > 0.5 && p.surface.y >= 0.0 && p.surface.y < 0.5;
   // a picture of its stuff, if there is one, or else a pattern
   let picture_of = frame.laid[min(kind, 15u)];
   let is_laid = !painted_on && picture_of.x > 0.0;
@@ -1937,7 +3047,7 @@ fn light_at(p: Point) -> vec4f {
     made.rough = on.rough - 0.6 + 0.4 * (1.0 - on.open);
     made.metal = select(1.0, on.metal, kind == METAL || kind == RUST);
     lean = on.lean;
-  } else if (!painted_on) { made = made_of(kind, p.within, side, long, select(1.0, h.y - p.within.y, p.kind.x == BOX || p.kind.x == CYLINDER), near, fine, frame.right.w > 0.0); }
+  } else if (!painted_on && !(matt && (kind == 0u || kind == LEAF))) { made = made_of(kind, p.within, side, long, select(1.0, h.y - p.within.y, p.kind.x == BOX || p.kind.x == CYLINDER), near, fine, frame.right.w > 0.0); }
   // end: surface patterns
   // a step from one pixel to the next can't be steeper than this, or edges of things would sparkle
   let most = pixel * 0.7;
@@ -1949,8 +3059,9 @@ fn light_at(p: Point) -> vec4f {
   // `n` leans already where a picture has said how
   let even = vec4f(select(n, normalize(p.normal), painted_on), select(0.3, 1.4, kind == GRASS));
   if (is_laid) { n = normalize(n + p.side_x * lean.x + p.side_y * lean.y + p.side_z * lean.z); }
-  else if (!painted_on && frame.right.w > 0.0) { n = bumped(n, across, down, by_x, by_y); }
+  else if (!painted_on && frame.right.w > 0.0 && !matt) { n = bumped(n, across, down, by_x, by_y); }
 
+  let eye = select(vec3f(0.0, select(0.0, 2.0 * frame.wet.x, in_mirror), 0.0), frame.see.xyz, frame.see.w < 0.0);
   // the last slope is taken, and the lamps needn't be worked out for what is thrown away
   // mask test
   if (hidden(p)) { return vec4f(0.0); }
@@ -1971,7 +3082,7 @@ fn light_at(p: Point) -> vec4f {
   if (kind == OLD_STONE) { s.albedo *= mix(vec3f(0.42, 0.37, 0.28), vec3f(1.0), smoothstep(0.30, 0.92, seen)); }
 
   // the mirror's eye is as far below the floor as the camera is above it
-  let view = normalize(vec3f(0.0, select(0.0, 2.0 * frame.wet.x, in_mirror), 0.0) - p.place);
+  let view = normalize(eye - p.place);
   // part: wet floor shading =>
   if (frame.wet.y > 0.0 && !in_mirror && abs(p.place.y - frame.wet.x) < 0.03 && normalize(p.normal).y > 0.95) {
     // water stands where the floor is lowest, and in soft spots a few steps wide
@@ -2014,8 +3125,12 @@ fn light_at(p: Point) -> vec4f {
   // A leaf also takes light from behind. Use the final slope, including any puddle.
   let faces_sun = kind == LEAF || dot(s.normal, sun.to_sun.xyz) > -0.24 * s.soft;
   // part: sun shadow sampling => shade = 1.0;
-  if (faces_sun && unshaded == 0u && any(sun.sun_light.rgb > vec3f(0.0))) { shade = sun_shadow(p.place, flat_, p.at.xy); }
+  if (faces_sun && unshaded == 0u && any(sun.sun_light.rgb > vec3f(0.0))) { shade = sun_shadow_by(p.place, flat_, p.at.xy, sun_looks(s)); }
   // end: sun shadow sampling
+  // by itself, for leaves let a part of the sun through whatever else shades them
+  var cloud = 1.0;
+  if (unshaded == 0u) { cloud = cloud_shade(p.place); }
+  shade *= cloud;
   let turn = select(dither(p.at.xy) * 6.2831853, -1.0, unshaded == 1u);
   if (p.surface.y < 0.0) {
     // the tint darkens what is behind it more than it shines itself, or the pane would look like milk
@@ -2030,15 +3145,14 @@ fn light_at(p: Point) -> vec4f {
     let cover = tint + (1.0 - tint) * flat_on;
     return vec4f(min(in_haze((mix(bare, painted, 0.35) * tint + bare * (1.0 - tint)) / cover + shine_of_its_own, p.place), vec3f(20000.0)), cover);
   }
-  // in a narrow corner a little of the sun is lost too, finer than a shadow map can tell
-  var c = lit(s, even, view, p.place, shade * mix(1.0, s.occlusion, 0.35), flat_, turn);
+  var c = light_on(s, even, view, p.place, shade, mix(1.0, s.occlusion, 0.35), flat_, turn);
   if (kind == LEAF) {
     // the sun shines through a leaf, warm and yellow green, most where one looks towards it
     let through = 0.55 * saturate(-dot(n, sun.to_sun.xyz)) + 0.75 * pow(saturate(-dot(view, sun.to_sun.xyz)), 5.0);
     c += s.albedo * vec3f(1.5, 1.25, 0.35) * sun.sun_light.rgb * (shade * s.occlusion * through / PI);
   }
   // brighter than this the card has no number for
-  return vec4f(min(in_haze(c + shine_of_its_own, p.place), vec3f(20000.0)), 1.0);
+  return vec4f(min(in_haze(c + shine_of_its_own, select(p.place, p.place - eye, frame.see.w < 0.0)), vec3f(20000.0)), 1.0);
 }
 "#
 
@@ -2086,6 +3200,8 @@ pub const WIND_WGSL: str = r#"// Wind in plants, worked out for each corner: the
 
 // How a corner moves stands in its uv.y, below this number, 23 bits: 7 bend, 6 loose, 6 cluster, 4 flutter (wind_mark in models.blood).
 const WIND_MARK = -4096.0;
+// What has pictures needs uv.y for them. Its mark stands where the red of its own light would be, which is never below 0 (leaf_shine in season.blood).
+fn mark_of(down: f32, red: f32) -> f32 { return select(down, red, red <= WIND_MARK); }
 
 // The last number of a thing: its look, 0 to 31, below; 32 when unshaded, 64 when it opens; from 128 on how far the wind takes it, in
 // millimetres (thing_bytes in plain.blood).

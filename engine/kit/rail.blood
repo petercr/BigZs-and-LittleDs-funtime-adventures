@@ -1,0 +1,209 @@
+/// Travel along a segment in metres, with the walker's feet at a fixed offset from it.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub enum RailKind { Ladder, Rope, Rappel, Traverse, Zipline }
+
+@derive(Copy, Eq, Show)
+pub struct Rail {
+    pub kind: RailKind
+    pub from: Vec3
+    pub to: Vec3
+    pub normal: Vec3 = vec3(0.0, 0.0, 1.0)
+    pub hang_drop: f32 = 0.0
+    pub speed: f32 = 3.2
+    pub slide_speed: f32 = 9.0
+    pub zip_max: f32 = 16.0
+}
+
+pub fn ladder(base: Vec3, height: f32, normal: Vec3) -> Rail {
+    Rail { kind: .Ladder, from: base, to: base.plus(UP.times(height)), normal }
+}
+
+pub fn rope(bottom: Vec3, top: Vec3) -> Rail { Rail { kind: .Rope, from: bottom, to: top } }
+
+pub fn rappel(bottom: Vec3, top: Vec3, wall_normal: Vec3) -> Rail {
+    Rail { kind: .Rappel, from: bottom, to: top, normal: wall_normal }
+}
+
+pub fn traverse_rail(from: Vec3, to: Vec3, hang_drop: f32) -> Rail {
+    Rail { kind: .Traverse, from, to, hang_drop }
+}
+
+pub fn zipline(from: Vec3, to: Vec3) -> Rail {
+    let (a, b) = if from.y < to.y { (to, from) } else { (from, to) }
+    Rail { kind: .Zipline, from: a, to: b, hang_drop: 1.8 }
+}
+
+priv fn Rail.valid(r: Rail) -> bool {
+    let len = r.to.far_from(r.from)
+    if !len.is_finite() || len < 0.25 || !r.hang_drop.is_finite() || r.hang_drop < 0.0 { return false }
+    if !r.normal.is_finite() { return false }
+    if r.kind == .Ladder || r.kind == .Rappel {
+        if r.normal.level().length() < 0.0001 || r.to.y <= r.from.y { return false }
+    }
+    r.speed.is_finite() && r.slide_speed.is_finite() && r.zip_max.is_finite()
+}
+
+priv fn Rail.feet(r: Rail, t: f32, radius: f32) -> Vec3 {
+    let at = r.from.mix(r.to, t)
+    if r.kind == .Ladder || r.kind == .Rappel { return at.plus(r.normal.level().unit().times(radius + 0.05)) }
+    at.minus(UP.times(r.hang_drop))
+}
+
+@derive(Copy, Eq, Show)
+pub struct RailRider {
+    priv on: Option<u64> = .None
+    pub t: f32 = 0.0
+    pub speed: f32 = 0.0
+    pub sliding: bool = false
+    priv cooldown: u32 = 0
+    priv reaching: bool = false
+    priv leaving: bool = false
+    priv last: Vec3 = Vec3 {}
+    priv radius: f32 = 0.0
+}
+
+pub fn rail_rider() -> RailRider { RailRider {} }
+pub fn RailRider.active(r: RailRider) -> bool { r.on.is_some() }
+pub fn RailRider.rail_index(r: RailRider) -> Option<u64> { r.on }
+
+pub fn RailRider.release(mut r: RailRider) {
+    r.on = .None
+    r.reaching = false
+    r.leaving = false
+    r.sliding = false
+    r.speed = 0.0
+    r.cooldown = 12
+}
+
+pub fn RailRider.grab_nearest(mut r: RailRider, mut hero: Walker, rails: [Rail], reach: f32) -> Option<u64> {
+    if r.active() || r.cooldown > 0 || !reach.is_finite() || reach < 0.0 { return .None }
+    if !hero.at.is_finite() || !(hero.radius > 0.0 && hero.radius.is_finite()) { return .None }
+    let best = reach
+    for i in 0..rails.len() {
+        let rail = rails[i]
+        if !rail.valid() { continue }
+        let at = hero.at.plus(UP.times(rail.hang_drop + hero.radius))
+        let dir = rail.to.minus(rail.from)
+        let t = (at.minus(rail.from).dot(dir) / dir.dot(dir)).clamp(0.0, 1.0)
+        let gap = at.far_from(rail.from.mix(rail.to, t))
+        if gap <= best && (r.on.is_none() || gap < best) {
+            r.on = .Some(i)
+            r.t = t
+            best = gap
+        }
+    }
+    if r.on is .Some(i) {
+        r.radius = hero.radius
+        r.last = rails[i].feet(r.t, hero.radius)
+        r.reaching = true
+        hero.stands_on = .None
+        hero.steer.velocity = Vec3 {}
+        hero.steer.rising = false
+        hero.steer.since_press = LONG_AGO
+        hero.steer.since_ground = LONG_AGO
+        hero.steer.jumped = false
+        r.speed = 0.0
+        r.sliding = false
+    }
+    r.on
+}
+
+// A hatch may block the step across the top even when the ladder itself is clear.
+priv fn Rail.exit_free(rail: Rail, hero: Walker, solids: [Solid]) -> Option<Vec3> {
+    let at = rail.to.minus(rail.normal.level().unit().times(hero.radius + 0.15))
+    let start = hero.body().middle
+    let end = at.plus(UP.times(hero.radius))
+    for solid in solids {
+        if solid.push_out(end, hero.radius) is .Some(p) && p.deep > 0.0005 { return .None }
+    }
+    // A sweep tangent to the landing can catch its top edge through rounding.
+    let radius = (hero.radius - 0.0005).max(0.0)
+    if ray_to(start, end).first_ball(radius, solids, start.far_from(end)).is_some() { return .None }
+    .Some(at)
+}
+
+/// Call every step, also when walking, to count the short wait before grabbing again.
+pub fn RailRider.step(mut r: RailRider, mut hero: Walker, along: f32, fast: bool, jump_off: bool, rails: [Rail], solids: [Solid]) {
+    if r.cooldown > 0 { r.cooldown -= 1 }
+    let .Some(i) = r.on else { return }
+    if i >= rails.len() || !rails[i].valid() || !r.t.is_finite() || !r.speed.is_finite() { r.release() ; return }
+    let rail = rails[i]
+    // Compare at the old size. Crouching moves the feet, not the rail.
+    if !(r.t >= 0.0 && r.t <= 1.0 && hero.radius > 0.0 && hero.radius.is_finite()) ||
+        !(r.last.far_from(rail.feet(r.t, r.radius)) <= 0.05) { r.release() ; return }
+    // Standing up against the wall can already have pushed the walker out.
+    let growth = (hero.radius - r.radius).max(0.0)
+    if !r.reaching && !r.leaving && !(hero.at.far_from(r.last) <= growth + 0.05) { r.release() ; return }
+    r.radius = hero.radius
+    let at = rail.feet(r.t, hero.radius)
+    if (r.reaching || r.leaving) && !jump_off {
+        let target = if r.leaving { rail.to.minus(rail.normal.level().unit().times(hero.radius + 0.15)) } else { at }
+        let next = hero.at.towards(target, 0.18)
+        // Keep the bottom of the sweep just above the platform when crossing its edge.
+        let radius = (hero.radius - 0.0005).max(0.0)
+        let motion = slide(hero.body().middle, radius, next.minus(hero.at), Vec3 {}, solids)
+        let feet = motion.middle.minus(UP.times(hero.radius))
+        if !feet.is_finite() || feet.far_from(next) > 0.001 { r.release() ; return }
+        hero.at = feet
+        r.last = at
+        if feet.far_from(target) <= 0.001 {
+            r.reaching = false
+            if r.leaving { r.release() }
+        }
+        return
+    }
+    let dir = rail.to.minus(rail.from)
+    let len = dir.length()
+    let way = dir.unit()
+    let input = if along.is_finite() { along.clamp(-1.0, 1.0) } else { 0.0 }
+    if jump_off {
+        let away = if rail.kind == .Zipline || rail.kind == .Traverse { way.times(r.speed) }
+            else { rail.normal.level().unit_or(AHEAD).times(4.5) }
+        hero.steer.velocity = if rail.kind == .Zipline { away } else { away.plus(UP.times(5.0)) }
+        hero.steer.jumped = true
+        r.release()
+        return
+    }
+    r.sliding = false
+    if rail.kind == .Zipline {
+        r.speed = (r.speed + 16.0 * (-way.y).max(0.15) * STEP).min(rail.zip_max.max(0.0))
+        r.sliding = true
+    } else if rail.kind == .Ladder && fast && input <= 0.0 {
+        r.speed = (r.speed.min(0.0) - 24.0 * STEP).max(-rail.slide_speed.max(0.0))
+        r.sliding = true
+    } else if rail.kind == .Rappel && fast && input < 0.0 {
+        r.speed = input * rail.slide_speed.max(0.0)
+        r.sliding = true
+    } else {
+        r.speed = input * rail.speed.max(0.0)
+    }
+    let t = (r.t + r.speed * STEP / len).clamp(0.0, 1.0)
+    let goal = rail.feet(t, hero.radius)
+    let motion = slide(hero.body().middle, hero.radius, goal.minus(hero.at), way.times(r.speed), solids)
+    hero.at = motion.middle.minus(UP.times(hero.radius))
+    hero.steer.velocity = motion.velocity
+    if hero.at.far_from(goal) > 0.0005 {
+        // Keep the rider where the sweep stopped, so reversing works immediately.
+        r.t = (r.t + hero.at.minus(rail.feet(r.t, hero.radius)).dot(way) / len).clamp(0.0, 1.0)
+        r.last = rail.feet(r.t, hero.radius)
+        r.speed = 0.0
+        r.sliding = false
+        hero.steer.velocity = Vec3 {}
+        return
+    }
+    r.t = t
+    r.last = goal
+    if t == 1.0 && r.speed > 0.0 && rail.kind == .Ladder {
+        if rail.exit_free(hero, solids).is_some() { r.leaving = true }
+        hero.steer.velocity = Vec3 {}
+        r.speed = 0.0
+    } else if (t == 0.0 && r.speed < 0.0) || (t == 1.0 && r.speed > 0.0 && (rail.kind == .Zipline || rail.kind == .Traverse)) {
+        r.release()
+    } else if t == 1.0 && r.speed > 0.0 {
+        // at the top of a rope they hold on and stand still, for the figure too
+        r.speed = 0.0
+        hero.steer.velocity = Vec3 {}
+    }
+}

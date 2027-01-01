@@ -68,3 +68,9 @@ pub fn orc_heard(h: u64, mut out: [u8]) -> u32 { plain.heard<Play>(h, mut out) }
 pub fn orc_save(h: u64, mut out: [u8]) -> u32 { plain.save<Play>(h, mut out) }
 @export("orc_load")
 pub fn orc_load(h: u64, bytes: [u8]) -> u32 { plain.load<Play>(h, bytes) }
+@export("orc_tell")
+pub fn orc_tell(h: u64, bytes: [u8]) { plain.tell<Play>(h, bytes) }
+@export("orc_asks")
+pub fn orc_asks(h: u64, mut out: [u8]) -> u32 { plain.asks<Play>(h, mut out) }
+@export("orc_senses")
+pub fn orc_senses(h: u64, mut out: [u8]) -> u32 { plain.senses<Play>(h, mut out) }

@@ -1,0 +1,108 @@
+/// A free shot with gravity and drag. Aim through the same eyes that see the picture.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct Projectile {
+    pub at: Vec3
+    pub prev_at: Vec3
+    pub velocity: Vec3
+    pub radius: f32 = 0.02
+    pub gravity: f32 = 9.81
+    pub drag: f32 = 0.02
+    pub life: u32 = 300
+    pub alive: bool = true
+}
+
+pub fn projectile(at: Vec3, velocity: Vec3, radius: f32) -> Projectile {
+    Projectile { at, prev_at: at, velocity, radius: if radius.is_finite() { radius.max(0.0) } else { 0.0 } }
+}
+
+pub fn Projectile.step(mut p: Projectile, wind: Vec3, solids: [Solid]) -> Option<Hit> {
+    p.step_on(wind, solids, EmptyGround {})
+}
+
+pub fn Projectile.step_on<G: Ground>(mut p: Projectile, wind: Vec3, solids: [Solid], land: G) -> Option<Hit> {
+    if !p.alive || p.life == 0 || !p.at.is_finite() || !p.velocity.is_finite() {
+        p.alive = false
+        // an arrow in a wall stands still, also between two steps
+        p.prev_at = p.at
+        return .None
+    }
+    let air = if wind.is_finite() { wind } else { Vec3 {} }
+    p.gravity = if p.gravity.is_finite() { p.gravity } else { 0.0 }
+    p.drag = if p.drag.is_finite() { p.drag.clamp(0.0, 20.0) } else { 0.0 }
+    p.radius = if p.radius.is_finite() { p.radius.max(0.0) } else { 0.0 }
+    p.prev_at = p.at
+    let accel = DOWN.times(p.gravity).plus(air.minus(p.velocity).times(p.drag))
+    let after = p.velocity.plus(accel.times(STEP))
+    let delta = p.velocity.plus(after).times(0.5 * STEP)
+    let dist = delta.length()
+    if !dist.is_finite() || !p.at.plus(delta).is_finite() { p.alive = false ; return .None }
+    if dist > 0.000001 {
+        let r = ray(p.at, delta)
+        let hit = if p.radius > 0.0 { r.first_ball(p.radius, solids, dist) } else { r.first(solids, dist) }
+        // As when walking, the solid wins a tie with a triangle.
+        if on_ground_ray(land, r, p.radius, dist) is .Some(ground) {
+            let nearer = if hit is .Some(h) { ground.far < h.far } else { true }
+            if nearer { hit = .Some(ground) }
+        }
+        if hit is .Some(h) {
+            p.at = h.at
+            p.alive = false
+            return hit
+        }
+    }
+    p.at = p.at.plus(delta)
+    p.velocity = after
+    p.life -= 1
+    p.alive = p.life > 0
+    .None
+}
+
+pub fn Projectile.seen(p: Projectile, between: f32) -> Vec3 { p.prev_at.mix(p.at, if between.is_finite() { between.clamp(0.0, 1.0) } else { 1.0 }) }
+
+@derive(Copy, Eq, Show)
+pub struct Scope {
+    pub hip_lens: f32 = 70.0
+    pub zoom_lens: f32 = 16.0
+    pub lens: f32 = 70.0
+    pub zoom: f32 = 0.0
+    pub sway: f32 = 0.012
+    pub steady_scale: f32 = 0.12
+    priv phase: f32 = 0.0
+    priv breath: f32 = 0.0
+    priv prev_off_x: f32 = 0.0
+    priv prev_off_y: f32 = 0.0
+}
+
+priv fn scope_lens(value: f32, usual: f32) -> f32 {
+    if value.is_finite() { value.clamp(1.0, 170.0) } else { usual }
+}
+
+pub fn scope(hip_lens: f32, zoom_lens: f32) -> Scope {
+    let hip = scope_lens(hip_lens, 70.0)
+    Scope { hip_lens: hip, zoom_lens: scope_lens(zoom_lens, 16.0), lens: hip }
+}
+
+/// Returns the look to pass to FirstPerson.step. Only the change in sway counts, so letting go undoes it.
+pub fn Scope.step(mut s: Scope, aiming: bool, steady: bool, look_x: f32, look_y: f32) -> (f32, f32) {
+    s.hip_lens = scope_lens(s.hip_lens, 70.0)
+    s.zoom_lens = scope_lens(s.zoom_lens, 16.0)
+    let z = if s.zoom.is_finite() { s.zoom.clamp(0.0, 1.0) } else { 0.0 }
+    s.zoom = if aiming { (z + 6.0 * STEP).min(1.0) } else { (z - 6.0 * STEP).max(0.0) }
+    s.lens = s.hip_lens + (s.zoom_lens - s.hip_lens) * Ease.Smooth.at(s.zoom)
+    let scale = (degrees(s.lens) * 0.5).tan() / (degrees(s.hip_lens) * 0.5).tan()
+    s.phase = std.f32.rem_euclid(s.phase + STEP * 1.4, std.f32.TAU * 2.0)
+    let sway = if s.sway.is_finite() { s.sway.clamp(0.0, 0.5) } else { 0.0 }
+    // Ease both ends of the hold, or the sight jumps just when the player wants to fire.
+    s.breath = if steady { (s.breath + 6.0 * STEP).min(1.0) } else { (s.breath - 6.0 * STEP).max(0.0) }
+    let scale_at_rest = if s.steady_scale.is_finite() { s.steady_scale.clamp(0.0, 1.0) } else { 1.0 }
+    let amp = sway * s.zoom * (1.0 - s.breath * (1.0 - scale_at_rest))
+    let (x, y) = (s.phase.sin() * amp, (s.phase * 2.0).sin() * 0.5 * amp)
+    let dx = if look_x.is_finite() { look_x * scale } else { 0.0 }
+    let dy = if look_y.is_finite() { look_y * scale } else { 0.0 }
+    let result = (dx + (x - s.prev_off_x), dy + (y - s.prev_off_y))
+    s.prev_off_x = x
+    s.prev_off_y = y
+    result
+}

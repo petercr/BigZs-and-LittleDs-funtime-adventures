@@ -1,0 +1,221 @@
+/// Things to which something has happened (kit.Harm). They are drawn once more apart from all others, with shaders of their own. A game that
+/// uses them says so in `harms`: without that the compiler leaves all of this out, for every way into it asks `G.harms()` (`paint_game` in plain.blood).
+namespace plain
+
+/// The first is made at once, for what the game's first picture shows harmed. The second is made beside the game, and until it is there the
+/// thing is drawn as it was made.
+priv const HARM_SHADERS: u32 = 170
+/// Layout, buffer, and the groups for the picture and for the mirror of a wet floor.
+priv const HARM_LAYOUT: u32 = 172
+priv const HARMS: u32 = 173
+priv const HARM_GROUP: u32 = 174
+priv const HARM_MIRROR_GROUP: u32 = 175
+/// Chance to read instead of working it out, 256 by 256 of it.
+priv const HARM_TABLE: u32 = 176
+priv const TABLE_SIDE: u32 = 256
+/// One sided, both sides; the same two for the mirror and the other cameras.
+priv const HARM_PIPELINES: u32 = 180
+priv const HARM_BYTES: u32 = 48
+/// More than this many parts of harmed things are drawn as they were made.
+priv const MOST_HARMED: u32 = 4096
+
+struct HarmRoom {
+    /// The shader, and the usual one that draws harmed things until it is there. Both empty in a game that doesn't say `harms`.
+    text: str = ""
+    thing: str = ""
+    /// How the materials of the model that comes next take harm: what has no pictures, then each material.
+    names: Vec<u32> = []
+    /// Whether the game has shown its first picture.
+    opened: bool = false
+    /// A bit for each of its four pipelines: those that are made, and those of them that were made at once.
+    made: u32 = 0
+    at_once: u32 = 0
+    /// A bit for each shader that is made, two for the light of the opening and two for the other.
+    shaders: u32 = 0
+    room: u32 = 0
+    count: u32 = 0
+    /// How many of the other cameras (views.blood) have a group for it.
+    target_groups: u64 = 0
+}
+
+/// Behind all that kit.Stuff has or may get: only harm knows it, as TUSK in harm.wgsl.
+priv const TUSK: u32 = 40
+/// How a material takes harm, by its name. Hide and tusk have no pattern of their own, and burn unlike wood.
+fn harm_stuff(name: str) -> u32 {
+    let low = ""
+    for c in name.chars() { std.text.push_scalar(mut low, if c >= 65 && c <= 90 { c + 32 } else { c }) }
+    for word in ["hide", "leather", "skin", "fur", "rope", "cord"] { if low.contains(word) { return kit.Stuff.Cloth.code() } }
+    for word in ["tusk", "bone", "horn", "ivory", "antler"] { if low.contains(word) { return TUSK } }
+    for word in ["reed", "straw", "thatch"] { if low.contains(word) { return kit.Stuff.Leaves.code() } }
+    // it was in the fire once already
+    for word in ["clay", "pottery", "granite"] { if low.contains(word) { return kit.Stuff.Stone.code() } }
+    kit.Stuff.from_name(name).code()
+}
+
+/// The same for what a model has without pictures, which is one piece whatever its materials are: what all their names say, or nothing.
+fn harm_plain(m: model.Model) -> u32 {
+    let one: Option<u32> = .None
+    for i in 0..m.materials.len() {
+        if has_pictures(m, i) { continue }
+        let its = harm_stuff(m.materials[i].name)
+        if one is .Some(other) && other != its { return 0 }
+        one = .Some(its)
+    }
+    one ?? 0
+}
+
+priv const ROW_AT: str = "select(vec2f(paint.a, shine.a), surface.xy, plain);"
+priv const ROW_OFF: str = "select(vec2f(paint.a, shine.a), vec2f(surface.x - 2.0 * floor(surface.x * 0.5), surface.y), plain);"
+/// The usual shader of things. In a game with harm it takes the row off the roughness, too: it draws what is harmed until the other one is there.
+fn Painter.thing_text(p: Painter) -> str { if p.harm_room.thing.is_empty() { THING_WGSL.clone() } else { p.harm_room.thing.clone() } }
+/// Before `Painter.model` gets the same one.
+fn Painter.harm_names(mut p: Painter, m: model.Model) {
+    p.harm_room.names = [harm_plain(m)]
+    for of in m.materials { p.harm_room.names.push(harm_stuff(of.name)) }
+}
+/// thing.wgsl with the layer in it. Each place that is changed is there once: harm_tests.blood looks.
+priv const HARM_CHANGES: [(str, str); 5] = [
+    ("// mask varying", "@location(13) @interpolate(flat) harm: u32,"),
+    // the number of its row stands in twos above its roughness
+    ("select(vec2f(paint.a, shine.a), surface.xy, plain);", "select(vec2f(paint.a, shine.a), vec2f(surface.x - 2.0 * floor(surface.x * 0.5), surface.y), plain);\n  out.harm = u32(surface.x * 0.5);"),
+    ("  // the last slope is taken, and", HARM_HIGH),
+    ("  // the mirror's eye is as far", HARM_ON),
+    ("let shine_of_its_own = p.glow * shine.rgb;", "let shine_of_its_own = p.glow * shine.rgb * harmed.open + harmed.glow;"),
+]
+priv const HARM_HIGH: str = r#"  let harm = harms[p.harm];
+  let up_here = vec3f(p.side_x.y, p.side_y.y, p.side_z.y);
+  let to_eye = normalize(eye - p.place);
+  let even_n = normalize(p.normal);
+  let even_side = vec3f(dot(even_n, p.side_x), dot(even_n, p.side_y), dot(even_n, p.side_z));
+  // how much of an edge it is. The softened normal leans away from the triangle's own towards each edge, evenly over all triangles of a flat
+  // side; and where it turns within millimetres it is one in any case
+  let bend = length(vec2f(length(dpdx(even_side)), length(dpdy(even_side)))) / max(length(vec2f(length(within_right), length(within_down))), 1e-6);
+  let own_side = cross(across, down);
+  let own_size = dot(own_side, own_side);
+  var leans = 0.0;
+  // seen from its very edge a triangle has no side to tell
+  if (own_size > 1e-24) { leans = 1.0 - min(abs(dot(own_side, even_n)) * inverseSqrt(own_size), 1.0); }
+  let rim_here = max(smoothstep(110.0, 230.0, bend), 0.85 * smoothstep(0.022, 0.16, leans));
+  let harmed = harmed_by(harm, select(kind, u32(harm.what.x), harm.what.x > 0.0), p.within, even_side, up_here, vec3f(dot(to_eye, p.side_x), dot(to_eye, p.side_y), dot(to_eye, p.side_z)), grain_of(p.half_size), p.surface.y * more.b, 1.0 - more.r, rim_here, near, fine, frame.right.w > 0.0, frame.more.w);
+  if (harmed.level > 0.0) { n = normalize(mix(n, even_n, harmed.level)); }
+  if (frame.right.w > 0.0) { n = bumped(n, across, down, clamp(dpdxFine(harmed.high), -most * 2.2, most * 2.2), clamp(dpdyFine(harmed.high), -most * 2.2, most * 2.2)); }
+"#
+priv const HARM_ON: str = r#"  s.albedo = s.albedo * harmed.tint + harmed.color;
+  s.roughness = clamp(s.roughness * harmed.rough.x + harmed.rough.y, 0.045, 1.0);
+  s.metallic = s.metallic * harmed.metal.x + harmed.metal.y;
+  s.occlusion *= harmed.open;
+  s.soft = max(s.soft, harmed.soft);
+"#
+fn harm_shader() -> str { harm_in(THING_WGSL.clone()) }
+/// The same in any text that has these places.
+fn harm_in(move body: str) -> str {
+    for (at, new) in HARM_CHANGES { body = body.replace(at, if new == HARM_HIGH || new == HARM_ON { "$new$at" } else { new }) }
+    body
+}
+
+/// Which of its pipelines: for the main eye, or `alone` in a wet floor's mirror and for a monitor's camera; seen from the front or from both sides.
+fn harm_pipeline(alone: bool, both: bool) -> u32 { (if alone { 2 } else { 0 }) + if both { 1 } else { 0 } }
+/// The page reads this line (cli/web/host.js): what stands for each pipeline and each group until the pipelines are there, in both lights.
+fn harm_meanwhile() -> str {
+    let line = "// meanwhile:"
+    for light in [0u32, OWN_LIGHT] {
+        for (which, usual) in [(0u32, PIPELINES + THING), (1, BOTH + THING), (2, PIPELINES + THING_ALONE), (3, BOTH + THING_ALONE)] { line = "$line ${light + HARM_PIPELINES + which}>${light + usual}" }
+    }
+    line = "$line $HARM_GROUP>$FRAME_GROUP $HARM_MIRROR_GROUP>$MIRROR_FRAME_GROUP"
+    for i in 0..MAX_SCREENS.to_u32() { let id = SCREEN_TARGETS + i * VIEW_IDS ; line = "$line ${id + 6}>${id + 4}" }
+    "$line\n"
+}
+/// For a game that says `harms`, once, before its first picture.
+fn Painter.has_harms(mut p: Painter) { p.harm_room.text = "$FRAME_WGSL$WIND_WGSL${sun.WGSL}$AIR_WGSL$STUFF_WGSL$LAID_WGSL$HARM_WGSL${harm_shader()}" ; p.harm_room.thing = THING_WGSL.replace(ROW_AT, ROW_OFF) }
+/// All that may be needed soon, by what has come so far.
+fn Painter.harm_ahead(p: Painter, alone: bool) -> u32 {
+    let all = 0u32
+    for m in 0..p.counts.len() { if p.counts[m] > 0 && p.takes_harm(m) { all |= p.harm_needs(m, alone) } }
+    all
+}
+fn Painter.harm_needs(p: Painter, mesh: u64, alone: bool) -> u32 { (1 << harm_pipeline(false, p.both[mesh])) | if alone { 1 << harm_pipeline(true, p.both[mesh]) } else { 0 } }
+/// Makes those of `wanted` (a bit for each) that aren't there yet. A card works on each for a good part of a second. So the first picture has
+/// made only what it shows, and all others are made beside the game from the second one on, before anything burns.
+fn Painter.harm_pipelines(mut p: Painter, wanted: u32) {
+    let missing = wanted & (15 ^ p.harm_room.made)
+    if missing == 0 { return }
+    if p.harm_room.made == 0 {
+        p.out.layout(HARM_LAYOUT, [.Uniform, .Storage, .Texture, .Sampler])
+        p.out.texture(HARM_TABLE, TABLE_SIDE, TABLE_SIDE, 1, 1, .R8, render.SAMPLED)
+        p.out.write_texture(HARM_TABLE, 0, 0, TABLE_SIDE, TABLE_SIDE, TABLE_SIDE, harm_table())
+    }
+    p.harm_room.made |= missing
+    if !p.harm_room.opened { p.harm_room.at_once |= missing }
+    p.make_harms(missing)
+    if p.own_light.both { p.own_light.again = true ; p.make_harms(missing) ; p.own_light.again = false }
+}
+/// Runs a second time if a game has both the usual and painted light (own_light.blood).
+fn Painter.make_harms(mut p: Painter, wanted: u32) {
+    let slots: Vec<render.VertexSlot> = [corner_slot(), thing_slot()]
+    for which in 0..4u32 {
+        if wanted & (1 << which) == 0 { continue }
+        let beside: u32 = if p.harm_room.at_once & (1 << which) != 0 { 0 } else { 1 }
+        let mark = 1u32 << (beside + if p.own_light.again { 2 } else { 0 })
+        if p.harm_room.shaders & mark == 0 {
+            p.harm_room.shaders |= mark
+            let text = p.harm_room.text.clone()
+            p.shader(HARM_SHADERS + beside, if beside == 1 { "${harm_meanwhile()}$text" } else { text })
+        }
+        let equal = p.seen.is_some() && which < 2
+        let spec = render.Pipeline { shader: HARM_SHADERS + beside, layouts: [HARM_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(if equal { .GreaterEqual } else { .Greater }), depth_write: !equal }
+        if which % 2 == 1 { spec.cull = 0 }
+        p.pipeline(HARM_PIPELINES + which, spec)
+    }
+}
+/// The same numbers every time, each as likely as any other.
+fn harm_table() -> Vec<u8> {
+    let all: Vec<u8> = Vec.with_capacity((TABLE_SIDE * TABLE_SIDE).to_u64())
+    let x = 20261231u64
+    for _ in 0..TABLE_SIDE * TABLE_SIDE { x = x * 48271 % 2147483647 ; all.push((x >> 15 & 255).to_u8()) }
+    all
+}
+/// Hands over a row for each harmed part of the picture.
+fn Painter.send_harms(mut p: Painter, rows: [u8]) {
+    p.harm_room.count = rows.len().to_u32() / HARM_BYTES
+    if rows.is_empty() { return }
+    if p.harm_room.count > p.harm_room.room {
+        for i in 0..p.harm_room.target_groups { p.out.free(p.targets[i].id + 6) }
+        p.harm_room.target_groups = 0
+        if p.harm_room.room > 0 { for id in [HARM_GROUP, HARM_MIRROR_GROUP, HARMS] { p.out.free(id) } }
+        p.harm_room.room = std.num.max(p.harm_room.count * 3 / 2, 16)
+        p.out.buffer(HARMS, (p.harm_room.room * HARM_BYTES).to_u64(), render.STORAGE)
+        for (id, frame) in [(HARM_GROUP, FRAME), (HARM_MIRROR_GROUP, MIRROR_FRAME)] { p.harm_group(id, frame) }
+    }
+    for i in p.harm_room.target_groups..p.targets.len() { let id = p.targets[i].id ; p.harm_group(id + 6, id + 3) }
+    p.harm_room.target_groups = p.targets.len()
+    p.out.write_buffer(HARMS, 0, rows)
+}
+fn Painter.harm_group(mut p: Painter, id: u32, frame: u32) { p.out.group(id, HARM_LAYOUT, [(.Uniform, frame), (.Storage, HARMS), (.Texture, HARM_TABLE), (.Sampler, REPEAT)]) }
+/// One row, as `Harm` in harm.wgsl. False: a number in it is none, and nothing was written.
+fn harm_bytes(mut b: std.bytes.Bytes, t: kit.Thing, stuff: u32) -> bool {
+    let w = t.harm
+    // `clamp` would make a number of what is none
+    if !w.is_finite() { return false }
+    put(mut b, [
+        w.burnt.clamp(0.0, 1.0), w.embers.clamp(0.0, 1.0), w.wet.clamp(0.0, 1.0), w.frost.clamp(0.0, 1.0),
+        w.from.x, w.from.y, w.from.z, w.reach.max(0.0),
+        (if stuff > 0 { stuff } else { look_of(t) }).to_f32(), (t.seed % 1024).to_f32(), 0.0, 0.0,
+    ])
+}
+/// Glass, cutouts and leaves with a year have shaders of their own.
+fn Painter.takes_harm(p: Painter, mesh: u64) -> bool { !p.glassy[mesh] && p.cuts[mesh].is_none() && !p.leafy[mesh] }
+/// `draw_things` where some are harmed.
+fn Painter.light_harmed(mut p: Painter, draws: [Draw], pass: u32, frame: u32, harm: u32) {
+    let last = 0u32
+    for d in draws { last = if d.harmed { p.draw_harmed(d, pass == THING_ALONE, frame, harm) } else { p.draw_thing(d, pass, last) } }
+}
+/// One draw with the rows beside the frame: `harm` is the group that has both. The next one gets the frame alone back.
+fn Painter.draw_harmed(mut p: Painter, d: Draw, alone: bool, frame: u32, harm: u32) -> u32 {
+    let m = d.mesh.to_u64()
+    p.out.use_pipeline(p.lit_by(HARM_PIPELINES + harm_pipeline(alone, p.both[m])))
+    p.out.use_group(0, harm)
+    p.out.use_group(2, if p.sets_of[m] is .Some(set) { p.sets[set].group } else { NO_PICTURES })
+    p.mesh_draw(d.mesh, d.count, d.first)
+    p.out.use_group(0, frame)
+    0
+}

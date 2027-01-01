@@ -13,6 +13,18 @@ pub trait Game {
     /// The files of its figures, .glb with a skeleton, below `assets/`: `["fox.glb"]`. A function of its own and not a part of `about`, because the
     /// compiler then leaves all that draws figures out of a game that has none.
     fn figures() -> Vec<str> { [] }
+    /// Up to four (file from figures, repeating clip) pairs for Picture.crowd.
+    fn crowds() -> Vec<(str, str)> { [] }
+    /// Whether its things may look burnt, wet or frozen (`kit.Harm`). As with `figures`, a game that doesn't say so has nothing of it to load.
+    fn harms() -> bool { false }
+    /// Whether shapes of its own change while it runs (`Picture.update_mesh`). As with `figures`, a game that doesn't say so has nothing of it to load. ...
+    fn meshes_change() -> bool { false }
+    /// ... The same for marks on whatever is there (`Picture.decal`), ...
+    fn decals() -> bool { false }
+    /// ... for other cameras on monitors (`Picture.screen`), ...
+    fn monitors() -> bool { false }
+    /// ... and for colours and drops over the whole picture (`Picture.filter`).
+    fn filters() -> bool { false }
     /// A new game. `level` is only for the picture: 0 low, 1 medium, 2 high.
     fn start(seed: u64, level: u32) -> Self
     /// 1/60 s of the game. `s` takes what is to be heard: `s.play(.Pass, kit.How {})`. It is empty when a step begins.
@@ -30,6 +42,14 @@ pub trait Game {
     /// The same back, once, after `start` and before the first step. Each value is read with its limits, for a save is never to be trusted.
     /// `false`: it is of no use, and the game begins as if there were none.
     fn load(mut g: Self, s: Saved) -> bool { false }
+    /// Words from outside, between two steps, for the people who talk: `g.baker.told(text)`. They are an input like a key, and a written
+    /// play can have them too (`tell ..`). Never trust them. See `kit.Talk`.
+    fn told(mut g: Self, _text: str) {}
+    /// What the game wants from outside: `g.baker.question()`. "" for nothing.
+    fn asks(g: Self) -> str { "" }
+    /// What its things are, what state they are in and what one can do with them, for `orc sense`: `s.thing(kit.sensed("cellar door", DOOR, 2.0))`.
+    /// Only asked when a tool wants to know. It can't change the game. See `kit.Senses`.
+    fn senses(g: Self, mut _s: Senses) {}
     /// Named scenes for looking, measuring and testing: `["crowd", "boss", "full bag"]`.
     fn scenes() -> Vec<str> { [] }
     /// Sets up a named scene once, right after `start`, before the first step.
@@ -56,10 +76,12 @@ pub enum Made {
     File(str, bool)
     /// A loop from a file of which only a part goes round: from this second on, and so many long.
     Part(str, f32, f32)
+    /// The game's own numbers, see recipe.blood.
+    Recipe(Recipe)
 }
-pub fn Made.goes_on(m: Made) -> bool { match m { .Tone(t) => t.like.goes_on(), .File(_, loops) => loops, .Part(_, _, _) => true } }
+pub fn Made.goes_on(m: Made) -> bool { match m { .Tone(t) => t.like.goes_on(), .File(_, loops) => loops, .Part(_, _, _) => true, .Recipe(r) => r.loops } }
 
-pub struct About { priv name: str, priv mouse: Mouse, priv even: bool = false, priv touch: bool = false, priv modifiers: bool = false, priv thumbs: Option<Vec<u32>> = .None, priv font: str, priv actions: Vec<(str, Vec<str>)>, priv models: Vec<str>, priv reflections: Vec<str> = [], priv laters: Vec<str> = [], priv sounds: Vec<(str, Made)>, priv tones: Vec<(Like, Tone)>, priv preloads: Vec<str>, priv channels: Vec<(str, Channel)> = [], priv saves: Option<str> = .None, priv version: u32 = 0 }
+pub struct About { priv name: str, priv mouse: Mouse, priv even: bool = false, priv touch: bool = false, priv modifiers: bool = false, priv thumbs: Option<Vec<u32>> = .None, priv font: str, priv actions: Vec<(str, Vec<str>)>, priv models: Vec<str>, priv reflections: Vec<str> = [], priv skies: Vec<str> = [], priv laters: Vec<str> = [], priv sounds: Vec<(str, Made)>, priv tones: Vec<(Like, Tone)>, priv preloads: Vec<str>, priv channels: Vec<(str, Channel)> = [], priv priorities: Vec<(str, u8)> = [], priv saves: Option<str> = .None, priv version: u32 = 0, priv link: bool = false }
 
 pub fn about(name: str) -> About { About { name: name.clone(), mouse: .None, font: "", actions: [], models: [], sounds: [], tones: [], preloads: [], channels: [] } }
 pub fn About.mouse(move a: About, mouse: Mouse) -> About { a.mouse = mouse ; a }
@@ -69,7 +91,8 @@ pub fn About.even(move a: About) -> About { a.even = true ; a }
 /// Everything that matters in this game can be done with one finger. The finger is `Mouse0`, and with `.mouse(.Point)`
 /// `point_x`, `point_y` are where it is, from the first step of the touch on. It can't turn the view of a `.Look`.
 pub fn About.touch(move a: About) -> About { a.touch = true ; a }
-/// A stick and keys on a phone's screen. The stick follows the directions of the pad. Give up to six actions
+/// A stick and keys on a phone's screen. The stick follows the directions of the pad, and there is none when each of them has a
+/// key of its own here: then a finger on the left half aims, too. Give up to six actions
 /// a key with .thumbs([JUMP, FIRE]), the first the largest. With .mouse(.Look) another finger turns the view.
 pub fn About.thumbs(move a: About, actions: [u32]) -> About { a.thumbs = .Some([k for k in actions]) ; a }
 /// Let the page pass bound `ControlLeft`/`ControlRight` or `AltLeft`/`AltRight` keys (and bound keys held with them)
@@ -105,9 +128,17 @@ pub fn About.may_come_later(a: About) -> Vec<str> { a.laters.clone() }
 /// makes it, ahead in its middle and straight up along its top. `p.reflect` chooses one by its number, in the order of these calls.
 pub fn About.reflection(move a: About, file: str) -> About { a.reflections.push(file.clone()) ; a }
 pub fn About.reflections(a: About) -> Vec<str> { a.reflections.clone() }
+/// A painted sky in place of the engine's own: `.sky("evening.jpg")`, a PNG or a JPEG below `assets/` that goes once round: four times as wide as it is
+/// high, from the horizon at its lower edge to straight up, or twice as wide, with the horizon in its middle. The haze takes its colours at the horizon.
+/// Four at most. `p.painted` turns, exchanges and fades it. See `kit.Painted`.
+pub fn About.sky(move a: About, file: str) -> About { a.skies.push(file.clone()) ; a }
+pub fn About.skies(a: About) -> Vec<str> { a.skies.clone() }
 /// A sound of the game's own, made from one of the kit's: `.sound("gate", kit.Tone { like: .Pass, pitch: 1.2 })`. The first is
 /// `.Own(0)`. Its name is for plays and tools: small letters, digits, _ and -, beginning with a letter.
 pub fn About.sound(move a: About, name: str, tone: Tone) -> About { a.sounds.push((name.clone(), Made.Tone(tone))) ; a }
+/// One out of the game's own numbers: `.recipe("stone", kit.once(0.15).strike(kit.Strike { of: .Stone, hz: 900.0 }))`, see
+/// recipe.blood. It is an `.Own` like the others, counted with them in the order in which they stand.
+pub fn About.recipe(move a: About, name: str, made: Recipe) -> About { a.sounds.push((name.clone(), Made.Recipe(made.clone()))) ; a }
 /// One from a file below `assets/`, .wav or .mp3: `.sound_file("gate", "gate.wav")`. It is an `.Own` like the others, counted
 /// with them in the order in which they stand. CREDITS.md has to say whose it is.
 pub fn About.sound_file(move a: About, name: str, file: str) -> About { a.sounds.push((name.clone(), Made.File(file.clone(), false))) ; a }
@@ -136,6 +167,17 @@ pub fn About.sound_channel(a: About, name: str) -> Channel {
     for (n, c) in a.channels { if n == name { ch = c } }
     ch
 }
+/// A one-shot sound with higher priority keeps its place ahead of a louder one.
+/// Dialogue still comes before all other sounds. The last call for a name counts.
+pub fn About.priority(move a: About, name: str, priority: u8) -> About {
+    a.priorities.push((name.clone(), priority))
+    a
+}
+pub fn About.sound_priority(a: About, name: str) -> u8 {
+    let rank: u8 = 0
+    for (n, value) in a.priorities { if n == name { rank = value } }
+    rank
+}
 /// All that can be asked for: the kit's own, then the game's.
 pub fn About.all_sounds(a: About) -> Vec<(str, Made)> {
     let out: Vec<(str, Made)> = []
@@ -148,9 +190,9 @@ pub fn About.all_sounds(a: About) -> Vec<(str, Made)> {
     for (name, made) in a.sounds { out.push((name.clone(), made.clone())) }
     out
 }
-/// What a `retune`, `preload` or `channel` asked for and didn't get, for the tools: the sound's name, and `loop` (a loop can't become a sound that is
+/// What a `retune`, `preload`, `channel` or `priority` asked for and didn't get, for the tools: the sound's name, and `loop` (a loop can't become a sound that is
 /// played once, nor the other way), `own` (the game's own are made as they should be, in `.sound`), `like` (its `like` is an
-/// `.Own`, and only the kit's can be built on), `preload` (no sound of that name) or `channel` (no sound of that name).
+/// `.Own`, and only the kit's can be built on), `preload` (no sound of that name), `channel` (no sound of that name), or `priority` (no one-shot of that name).
 pub fn About.odd_sounds(a: About) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for (what, tone) in a.tones {
@@ -170,6 +212,11 @@ pub fn About.odd_sounds(a: About) -> Vec<(str, str)> {
         for (known, _) in all { if known == name { found = true } }
         if !found { out.push((name.clone(), "channel")) }
     }
+    for (name, _) in a.priorities {
+        let found = false
+        for (known, made) in all { if known == name && !made.goes_on() { found = true } }
+        if !found { out.push((name.clone(), "priority")) }
+    }
     out
 }
 fn About.own_sounds(a: About) -> Vec<(str, bool)> { [(s.0.clone(), s.1.goes_on()) for s in a.sounds] }
@@ -177,6 +224,10 @@ fn About.own_sounds(a: About) -> Vec<(str, bool)> { [(s.0.clone(), s.1.goes_on()
 /// the game is called something else: small letters, digits and -. The second is the version of what `save` writes, from 1 on. A new
 /// value needs no new version, it is `.None` in an older save; raise it when a value means something else, and look at `s.version()`.
 pub fn About.saves(move a: About, id: str, version: u32) -> About { a.saves = .Some(id.clone()) ; a.version = version ; a }
+/// The player can take their progress along as one link, by a button in Controls: to another device, as a copy, or to show it to somebody.
+/// Whoever opens it chooses between looking and taking it over. Needs `.saves(..)`. All of the save goes into the link, so keep it
+/// short, and nothing in it that isn't for others. Anybody can write such a link by hand: `load` has to refuse what the game can't bear.
+pub fn About.save_link(move a: About) -> About { a.link = true ; a }
 /// The first action is number 0, the next 1, and so on, up to 24. Give them the same numbers as constants:
 /// `const JUMP: u32 = 0`. A name begins with a small letter, has only small letters, digits, _ and -, and comes once;
 /// the page refuses others. `keys` are the browser's names (`KeyW`, `Space`, `ArrowUp`), or `Mouse0`, `Mouse1`, `Mouse2`.
@@ -217,6 +268,7 @@ pub fn About.json_with_scenes(a: About, scenes: [str]) -> str {
     if !a.laters.is_empty() { w.key("later") ; w.bool(true) }
     // a version that can't be is told by a name that can't be, and the host refuses it
     if a.saves is .Some(id) { w.key("saves") ; w.str(if a.version < 1 { "" } else { id }) }
+    if a.link { w.key("link") ; w.bool(true) }
     if !scenes.is_empty() {
         w.key("scenes")
         w.begin_array()
@@ -261,6 +313,18 @@ pub fn Input.let_go(i: Input, action: u32) -> bool { !i.holds(action) && is_in(i
 /// -1, 0 or 1: `i.axis(LEFT, RIGHT)`.
 pub fn Input.axis(i: Input, minus: u32, plus: u32) -> f32 {
     (if i.holds(plus) { 1.0f32 } else { 0.0 }) - (if i.holds(minus) { 1.0f32 } else { 0.0 })
+}
+
+/// One action pressed a little before it can happen. Keep one of these per action.
+@derive(Copy, Eq, Show)
+pub struct EarlyPress { pub left: u32 = 0 }
+
+/// Once per step. Count a new press now or in the next `wait` steps, once in all.
+pub fn EarlyPress.step(mut p: EarlyPress, pressed: bool, ready: bool, wait: u32) -> bool {
+    if !pressed && p.left == 0 { return false }
+    if ready { p.left = 0 ; return true }
+    p.left = if pressed { wait } else { p.left - 1 }
+    false
 }
 
 /// A list of names and values, for plays and tools. Give the same names in the same order in every step.
@@ -351,6 +415,18 @@ pub fn Run.step<G: Game>(mut r: Run<G>, now: Moves) {
     r.before = now.held
     r.steps += 1
 }
+/// Words from outside. More than 4000 bytes, or what isn't text, never reaches the game.
+pub fn Run.told<G: Game>(mut r: Run<G>, bytes: [u8]) {
+    if bytes.len() > 4000 { return }
+    if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { r.game.told(text) }
+}
+/// What the game wants from outside, one JSON a line. `wrong WHY` is told by `problem` from now on.
+pub fn Run.asks<G: Game>(mut r: Run<G>) -> str {
+    let text = r.game.asks()
+    if text.is_empty() { return text }
+    for line in text.split("\n") { if line.starts_with("wrong ") { r.note(line[6..line.len()].clone()) ; return "" } }
+    text
+}
 /// The first thing that went wrong counts, the others come from it.
 priv fn Run.note<G: Game>(mut r: Run<G>, why: str) {
     if r.wrong.is_empty() && !why.is_empty() { r.wrong = "$why (step ${r.steps})" }
@@ -362,6 +438,12 @@ pub fn Run.numbers<G: Game>(mut r: Run<G>) -> str {
     r.game.numbers(mut n)
     r.note(n.wrong)
     n.lines
+}
+/// What its things say of themselves, as JSON. What is wrong in it stands in it: a game never stops for that.
+pub fn Run.senses<G: Game>(r: Run<G>) -> str {
+    let s = Senses.new()
+    r.game.senses(mut s)
+    s.json()
 }
 /// Why the game can't go on. Empty while it can.
 pub fn Run.problem<G: Game>(r: Run<G>) -> view str from { r } { r.wrong }
@@ -406,20 +488,28 @@ pub fn Run.preview<G: Game>(r: Run<G>, between: f32) -> Picture {
     r.game.draw(mut p)
     p
 }
+/// What a game hears that uses a part and doesn't say so: the part isn't in it then (`Game.decals` and its like).
+priv fn unsaid(what: str, word: str) -> str { "The picture $what, and the game doesn't say that it uses that. Write `fn $word() -> bool { true }` into its `impl kit.Game`." }
 /// Nothing in it is infinite or no number at all: what was is left out, and `problem` tells of it.
 pub fn Run.picture<G: Game>(mut r: Run<G>, between: f32) -> Picture {
     let p = r.preview(between)
     r.note(p.mend(r.camera))
     // asked like this the compiler leaves all of it out where there are none
-    if !G.figures().is_empty() { r.note(p.mend_figures()) } else if p.actors.len() + p.held.len() + p.borne.len() + p.sprites_on.len() + p.sweeps.len() + p.lines.len() > 0 {
+    if !G.figures().is_empty() { r.note(p.mend_figures()) } else if p.crowds.len() + p.actors.len() + p.held.len() + p.borne.len() + p.sprites_on.len() + p.sweeps.len() + p.lines.len() > 0 {
         r.note("The picture has a figure, and the game's `figures` names none. Name its file there: fn figures() -> Vec<str> { [\"fox.glb\"] }.")
         p.actors.clear()
+        p.crowds.clear()
         p.held.clear()
         p.borne.clear()
         p.sprites_on.clear()
         p.sweeps.clear()
         p.lines.clear()
     }
+    if G.meshes_change() { r.note(p.mend_meshes()) } else if !p.mesh_updates.is_empty() { r.note(unsaid("changes a shape", "meshes_change")) ; p.mesh_updates.clear() }
+    if G.decals() { r.note(p.mend_decals()) } else if !p.decals.is_empty() { r.note(unsaid("has a mark", "decals")) ; p.decals.clear() }
+    if G.monitors() { r.note(p.mend_screens()) } else if !p.screens.is_empty() { r.note(unsaid("has a monitor", "monitors")) ; p.screens.clear() }
+    if !G.harms() && (p.things.any { t => t.harm.shows() }) { r.note(unsaid("has a thing with `harm`", "harms")) ; for t in mut p.things { t.harm = Harm {} } }
+    if G.filters() { r.note(p.mend_filter()) } else if p.filter.is_some() { r.note(unsaid("has a filter", "filters")) ; p.filter = .None }
     r.camera = p.camera
     r.seen = r.steps + 1
     if r.free is .Some(c) { p.camera = c }

@@ -1,0 +1,356 @@
+/// A door pivots around the bottom of one jamb. Its closed leaf runs along local +x.
+///
+///     // in `start`: `cellar: kit.hinge_door(at, 1.0, 2.1, 0.06, 0.0).bolted()`
+///     // in the game's list of things (focus.blood)
+///     g.cellar.sensed("cellar door", USE, g.has_key)
+///     // when the player means it and presses the key
+///     match g.cellar.use_by(g.hero.at, g.has_key) { .Opens => creak(), .Locked => rattle(), .Shuts | .Nothing => {} }
+///     // every step: it waits for whoever stands in its way
+///     let _ = g.cellar.step_by([g.hero])
+///     g.level[CELLAR] = g.cellar.solid()
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct HingeDoor {
+    pub hinge: Vec3
+    pub wide: f32 = 1.2
+    pub high: f32 = 2.2
+    pub thick: f32 = 0.12
+    pub closed_yaw: f32 = 0.0
+    pub min_angle: f32 = -1.75
+    pub max_angle: f32 = 1.75
+    pub locked: bool = false
+    /// A locked door with no durability set needs a key.
+    pub lock_hp: f32 = 0.0
+    pub angle: f32 = 0.0
+    pub spin: f32 = 0.0
+    priv target: Option<f32> = .None
+    pub slammed: bool = false
+    pub breached: bool = false
+    /// Somebody has found out that it is locked, by `use_by`. Until then nothing tells it.
+    pub tried: bool = false
+    /// Somebody stood in its way in the last `step_by`.
+    pub held: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum DoorDid { Nothing, Opens, Shuts, Locked }
+
+priv fn door_length(x: f32, usual: f32) -> f32 { if x.is_finite() { x.max(0.05) } else { usual } }
+
+pub fn hinge_door(hinge: Vec3, wide: f32, high: f32, thick: f32, closed_yaw: f32) -> HingeDoor {
+    HingeDoor {
+        hinge: if hinge.is_finite() { hinge } else { Vec3 {} },
+        wide: door_length(wide, 1.2), high: door_length(high, 2.2), thick: door_length(thick, 0.12),
+        closed_yaw: if closed_yaw.is_finite() { closed_yaw } else { 0.0 }
+    }
+}
+
+/// The same, locked: `kit.hinge_door(at, 1.0, 2.1, 0.06, 0.0).bolted()`. Without `lock_hp` only a key helps.
+pub fn HingeDoor.bolted(d: HingeDoor) -> HingeDoor { HingeDoor { locked: true, tried: false, ..d } }
+
+priv fn HingeDoor.stops(mut d: HingeDoor) {
+    d.min_angle = if d.min_angle.is_finite() { d.min_angle.min(0.0) } else { -1.75 }
+    d.max_angle = if d.max_angle.is_finite() { d.max_angle.max(0.0) } else { 1.75 }
+}
+
+priv fn HingeDoor.away(d: HingeDoor, actor_at: Vec3) -> f32 {
+    let side = actor_at.minus(d.hinge).turned(-d.closed_yaw).z
+    if d.min_angle == 0.0 || (side > 0.0 && d.max_angle > 0.0) { d.max_angle } else { d.min_angle }
+}
+
+pub fn HingeDoor.is_open(d: HingeDoor) -> bool { d.angle.abs() > 0.25 }
+
+// a narrow stop is reached long before 0.25: there half of the way counts as open, or nobody could shut it again
+priv fn HingeDoor.stands_open(d: HingeDoor) -> bool {
+    let stop = if d.angle > 0.0 { d.max_angle } else { d.min_angle }
+    d.is_open() || (d.angle != 0.0 && d.angle.abs() >= stop.abs() * 0.5)
+}
+/// Where it is on its way to, or else how it stands.
+priv fn HingeDoor.will_open(d: HingeDoor) -> bool { if d.target is .Some(to) { to != 0.0 } else { d.stands_open() } }
+/// A lock holds a door that is shut. One that is locked while it stands open can still be shut, and is locked then.
+priv fn HingeDoor.is_bolted(d: HingeDoor) -> bool { d.locked && d.angle == 0.0 }
+
+/// Somebody at this place uses it, by hand: it does what `sensed` says. One that moves turns round. With the key a lock opens and stays open.
+pub fn HingeDoor.use_by(mut d: HingeDoor, who: Vec3, has_key: bool) -> DoorDid {
+    if !who.is_finite() { return .Nothing }
+    d.stops()
+    if d.is_bolted() {
+        if !has_key { d.tried = true ; return .Locked }
+        d.unlock()
+    }
+    // one that is still falling shut opens again on the side where it is, whoever pulls it, and never swings through its frame
+    let stop = if d.angle > 0.0 { d.max_angle } else if d.angle < 0.0 { d.min_angle } else { d.away(who) }
+    let goal = if d.will_open() { 0.0 } else { stop * 0.9 }
+    if goal == d.angle && d.target.is_none() { return .Nothing }
+    d.spin = 0.0
+    d.target = .Some(goal)
+    if goal == 0.0 { .Shuts } else { .Opens }
+}
+
+/// What it says of itself, for `Focus` and `orc sense`: "closed", "opening", "open", "closing", "blocked" by somebody in its way. A locked one is
+/// closed like any other until somebody has tried it. Its place is the middle of the leaf, and one can use it from a metre before its edge.
+pub fn HingeDoor.sensed(d: HingeDoor, name: str, action: u32, has_key: bool) -> Sensed {
+    let d = d
+    d.stops()
+    let leaf = d.solid()
+    let high = leaf.bounds().1.y - leaf.bounds().0.y
+    let wide = door_length(d.wide, 1.2)
+    let t = sensed(name, leaf.middle.minus(UP.times(high * 0.5)), high).broad(wide)
+    let (known, reach) = (d.is_bolted() && d.tried, 1.0 + wide * 0.5)
+    let state = if d.held { "blocked" } else if known { "locked" } else if d.target.is_some() { if d.will_open() { "opening" } else { "closing" } } else if d.stands_open() { "open" } else { "closed" }
+    t = t.is_now(state)
+    // nailed up: there is no side it could swing to
+    if d.min_angle == 0.0 && d.max_angle == 0.0 { return t }
+    if known && !has_key { return t.cannot("open", action, reach, "a key") }
+    t.can(if d.will_open() { "close" } else { "open" }, action, reach)
+}
+
+pub fn HingeDoor.toggle(mut d: HingeDoor, actor_at: Vec3) -> bool {
+    if d.locked || !actor_at.is_finite() { return false }
+    d.stops()
+    let goal = if d.stands_open() { 0.0 } else { d.away(actor_at) * 0.9 }
+    if goal == d.angle { return false }
+    d.spin = 0.0
+    d.target = .Some(goal)
+    true
+}
+
+pub fn HingeDoor.unlock(mut d: HingeDoor) { d.locked = false ; d.tried = false }
+
+/// A kick adds to the motion already there. A key never counts as a breach. True when the door moves or its lock breaks.
+pub fn HingeDoor.force_open(mut d: HingeDoor, actor_at: Vec3, speed: f32, damage: f32) -> bool {
+    if !actor_at.is_finite() { return false }
+    d.stops()
+    let stop = d.away(actor_at)
+    if stop == 0.0 { return false }
+    let broke = false
+    if d.locked {
+        if !(d.lock_hp > 0.0 && d.lock_hp.is_finite()) || !damage.is_finite() { return false }
+        d.lock_hp = (d.lock_hp - damage.max(0.0)).max(0.0)
+        if d.lock_hp > 0.0 { return false }
+        d.unlock()
+        d.breached = true
+        broke = true
+    }
+    let kick = if speed.is_finite() { speed.clamp(0.0, 20.0) } else { 0.0 }
+    if kick == 0.0 { return broke }
+    d.target = .None
+    d.spin += (if stop > 0.0 { kick } else { -kick })
+    true
+}
+
+pub fn HingeDoor.step(mut d: HingeDoor) {
+    d.slammed = false
+    d.stops()
+    if !d.angle.is_finite() { d.angle = 0.0 }
+    if !d.spin.is_finite() { d.spin = 0.0 }
+    if d.target is .Some(to) {
+        let goal = to.clamp(d.min_angle, d.max_angle)
+        let stride = 3.2 * STEP
+        if (goal - d.angle).abs() <= stride {
+            d.angle = goal
+            d.target = .None
+            d.slammed = goal == 0.0
+        } else {
+            d.angle += (if goal > d.angle { stride } else { -stride })
+            d.angle = d.angle.clamp(d.min_angle, d.max_angle)
+        }
+        return
+    }
+    d.angle += d.spin * STEP
+    d.spin *= 0.92
+    if (d.angle <= d.min_angle && d.spin < 0.0) || (d.angle >= d.max_angle && d.spin > 0.0) {
+        d.slammed = d.spin.abs() > 2.0
+        d.spin = if d.slammed { -d.spin * 0.25 } else { 0.0 }
+    }
+    d.angle = d.angle.clamp(d.min_angle, d.max_angle)
+}
+
+/// Like `step`, but it never goes through anybody: it waits for whoever stands in its way, and goes on when they are gone. True while it waits.
+/// For people who don't walk take `kit.walker(at)`. A leaf may always move away from somebody.
+pub fn HingeDoor.step_by(mut d: HingeDoor, people: [Walker]) -> bool {
+    let was = d
+    d.step()
+    d.held = false
+    let turn = d.angle - was.angle
+    if turn == 0.0 { return false }
+    // A wide leaf that is kicked moves further in one step than somebody is thick: then the way there is looked at in pieces.
+    let thin: f32 = 0.4
+    for person in people { thin = thin.min(person.radius) }
+    let parts = (turn.abs() * door_length(d.wide, 1.2) / (thin.max(0.05) * 0.7)).ceil().clamp(1.0, 64.0).to_u32()
+    let free = was
+    for k in 1..=parts {
+        let next = HingeDoor { angle: if k == parts { d.angle } else { was.angle + turn * k.to_f32() / parts.to_f32() }, ..d }
+        for person in people {
+            let at = person.body().middle
+            let gap = next.solid().nearest(at).far
+            if gap < person.radius && gap < free.solid().nearest(at).far {
+                // the push stays in it, or a kicked door would stand still for ever
+                d = HingeDoor { angle: free.angle, target: was.target, spin: was.spin, slammed: false, held: true, ..d }
+                return true
+            }
+        }
+        free = next
+    }
+    false
+}
+
+/// How it stands and moves, its lock, and what the player knows of it: `g.cellar.save("cellar", mut s)`. Not its place and size, for the game builds
+/// those in `start`. `prefix` has the signs of a save's field, 52 at most.
+pub fn HingeDoor.save(d: HingeDoor, prefix: str, mut out: Save) {
+    // Save refuses a field without a name and tells it
+    if prefix.is_empty() || prefix.len() > 52 { out.flag("", false) ; return }
+    out.number("$prefix.angle", d.angle)
+    out.number("$prefix.spin", d.spin)
+    if d.target is .Some(to) { out.number("$prefix.goal", to) }
+    out.flag("$prefix.locked", d.locked)
+    out.number("$prefix.lock_hp", d.lock_hp)
+    out.flag("$prefix.breached", d.breached)
+    out.flag("$prefix.tried", d.tried)
+}
+/// The same back. What isn't whole changes nothing: the door stays as in `start`.
+pub fn HingeDoor.load(mut d: HingeDoor, prefix: str, saved: Saved) {
+    let n = d
+    n.stops()
+    let .Some(angle) = saved.number("$prefix.angle", n.min_angle, n.max_angle) else { return }
+    let .Some(spin) = saved.number("$prefix.spin", -1000.0, 1000.0) else { return }
+    let .Some(locked) = saved.flag("$prefix.locked") else { return }
+    let .Some(lock_hp) = saved.number("$prefix.lock_hp", 0.0, 1.0e9) else { return }
+    let .Some(breached) = saved.flag("$prefix.breached") else { return }
+    let .Some(tried) = saved.flag("$prefix.tried") else { return }
+    n.target = .None
+    // there and broken isn't the same as not there
+    if saved.fields.get_cloned("$prefix.goal").is_some() {
+        let .Some(goal) = saved.number("$prefix.goal", n.min_angle, n.max_angle) else { return }
+        n.target = .Some(goal)
+    }
+    d = HingeDoor { angle, spin, locked, lock_hp, breached, tried, slammed: false, held: false, ..n }
+}
+
+priv fn HingeDoor.leaf(d: HingeDoor) -> (HingeDoor, f32) {
+    let leaf = hinge_door(d.hinge, d.wide, d.high, d.thick, d.closed_yaw)
+    let yaw = leaf.closed_yaw + d.angle
+    (leaf, if yaw.is_finite() { yaw } else { leaf.closed_yaw })
+}
+
+pub fn HingeDoor.solid(d: HingeDoor) -> Solid {
+    let (leaf, yaw) = d.leaf()
+    let middle = leaf.hinge.plus(vec3(leaf.wide * 0.5, leaf.high * 0.5, 0.0).turned(yaw))
+    block(middle, vec3(leaf.wide, leaf.high, leaf.thick)).facing(yaw)
+}
+
+pub fn HingeDoor.latch_at(d: HingeDoor) -> Vec3 {
+    let (leaf, yaw) = d.leaf()
+    leaf.hinge.plus(vec3(leaf.wide * 0.88, leaf.high * 0.48, 0.0).turned(yaw))
+}
+
+@derive(Copy, Eq, Show)
+priv enum Fitting { Door(HingeDoor, f32), Drawer(Solid, Vec3) }
+
+/// A hand moves one leaf or drawer. All speeds are shares of the stroke per second.
+@derive(Copy, Eq, Show)
+pub struct Handle {
+    priv part: Fitting
+    priv pace: f32
+    priv inertia: f32
+    priv drive: f32
+    priv brake: f32
+    priv shut_speed: f32
+    priv open_speed: f32
+    priv bounce: f32
+    priv value: f32 = 0.0
+    priv goal: f32 = 0.0
+    priv speed: f32 = 0.0
+    priv settling: bool = false
+}
+
+/// A shut door. Give the angle to the open end in radians, with its sign.
+pub fn pull_door(door: HingeDoor, angle: f32, kg: f32) -> Option<Handle> {
+    let wide = door.wide
+    if door.locked || door.angle != 0.0 || !angle.is_finite() || !kg.is_finite() || !wide.is_finite() ||
+        !(angle >= door.min_angle && angle <= door.max_angle && angle.abs() >= 0.01 && angle.abs() <= 3.142) ||
+        !(wide >= 0.1 && wide <= 4.0 && kg > 0.0 && kg <= 1000.0) { return .None }
+    // Force at the handle times width, less hinge friction on the way up to speed.
+    // A slab pivoting at one edge has moment of inertia m * w * w / 3.
+    let stroke = kg * wide * wide * angle.abs() / 3.0
+    let drive = (68.0 * wide - 4.8) / stroke
+    let brake = (68.0 * wide + 4.8) / stroke
+    if !brake.is_finite() { return .None }
+    .Some(Handle { part: .Door(door, angle), pace: 1.5, inertia: 0.5 / drive, drive, brake,
+        shut_speed: 0.5, open_speed: 0.28, bounce: 0.3 })
+}
+
+/// The closed solid and how far it can slide, in metres.
+pub fn pull_drawer(shut: Solid, travel: Vec3, kg: f32) -> Option<Handle> {
+    let far = travel.length()
+    if !(far >= 0.01 && far <= 4.0 && kg > 0.0 && kg <= 1000.0) || !shut.middle.plus(travel).is_finite() { return .None }
+    // A 42 N pull, losing 14 N to the runners. The runners help stop the drawer.
+    let drive = 28.0 / (kg * far)
+    if !drive.is_finite() { return .None }
+    .Some(Handle { part: .Drawer(shut, travel), pace: 2.1, inertia: 2.1 / drive, drive, brake: 22.0 / (kg * far),
+        shut_speed: 0.18 / far, open_speed: 0.1 / far, bounce: 0.12 })
+}
+
+pub fn Handle.open(h: Handle) -> f32 { h.value }
+priv fn Handle.place(h: Handle, at: f32) -> Solid {
+    match h.part {
+        .Door(d, angle) => (HingeDoor { angle: at * angle, ..d }).solid(),
+        .Drawer(shut, travel) => shut.moved_to(shut.middle.plus(travel.times(at))),
+    }
+}
+pub fn Handle.solid(h: Handle) -> Solid { h.place(h.value) }
+
+/// Add a share of the stroke. False if the target did not change.
+pub fn Handle.pull(mut h: Handle, much: f32) -> bool {
+    if !much.is_finite() { return false }
+    let goal = (h.goal + much).clamp(0.0, 1.0)
+    if goal == h.goal { return false }
+    h.goal = goal
+    h.settling = false
+    true
+}
+
+pub fn Handle.drop(mut h: Handle) {
+    h.speed = 0.0
+    h.goal = h.value
+    h.settling = false
+}
+
+/// True when a walker stops the stroke. A leaf may always move away from somebody.
+pub fn Handle.step(mut h: Handle, people: [Walker]) -> bool {
+    let dt = STEP * 0.25
+    for _ in 0..4u32 {
+        let left = h.goal - h.value
+        if left == 0.0 && h.speed == 0.0 { break }
+        // Part way, too, it arrives with a little speed, or a heavy one would creep for ever.
+        let land = if h.goal == 1.0 { h.open_speed } else if h.goal == 0.0 { h.shut_speed } else { h.open_speed * 0.2 }
+        // Ease off early by the distance the weight will carry it.
+        let free = (left.abs() - h.speed.abs() * h.inertia).max(0.0)
+        let speed = h.pace.min((land * land + 2.0 * h.brake * free).sqrt())
+        let want = if left < 0.0 { -speed } else { speed }
+        let change = (want - h.speed) * (1.0 - (-dt / h.inertia).exp())
+        let limit = dt * (if change * h.speed < 0.0 { h.brake } else { h.drive })
+        h.speed += if h.settling { dt * h.brake } else { change.clamp(-limit, limit) }
+        let next = (h.value + h.speed * dt).clamp(0.0, 1.0)
+        let there = (next - h.goal).abs() < 0.0001 || (left != 0.0 && (next - h.goal) * left >= 0.0)
+        if there { next = h.goal }
+        for person in people {
+            let at = person.body().middle
+            let gap = h.place(next).nearest(at).far
+            if gap < person.radius && gap < h.solid().nearest(at).far {
+                h.drop()
+                return true
+            }
+        }
+        h.value = next
+        if there {
+            // The latch catches the shut end. At the open end allow one small rebound.
+            if !h.settling && h.goal == 1.0 && h.speed > 0.08 {
+                h.speed = -h.speed * h.bounce
+                h.settling = true
+            } else { h.drop() }
+        }
+    }
+    false
+}

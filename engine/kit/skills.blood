@@ -1,0 +1,205 @@
+/// Points spent on a branching skill or perk tree. Names, icons and what a rank does stay with the game.
+///
+///     const SWIFT: u32 = 0
+///     const DASH: u32 = 1
+///     const BLINK: u32 = 2
+///
+///     // in `start`:
+///     let tree = kit.skill_tree([
+///         kit.SkillNode { id: SWIFT, cost: 1, max_rank: 3 },
+///         kit.SkillNode { id: DASH, cost: 2, need: [SWIFT] },
+///         kit.SkillNode { id: BLINK, cost: 3, need: [DASH] },
+///     ])
+///     tree.grant(4)
+///
+///     // in `step`:
+///     if i.pressed(UNLOCK) && tree.unlock(g.cursor_node) { s.play(.Pass, kit.How {}) }
+///     let speed_bonus = 1.0 + tree.rank(SWIFT).to_f32() * 0.1
+namespace kit
+
+priv const MOST_SKILLS: u64 = 256
+
+@derive(Eq, Show)
+pub struct SkillNode {
+    /// Unique identifier. Duplicate IDs keep the first definition.
+    pub id: u32
+    /// Points required per rank (`>= 1`).
+    pub cost: u32 = 1
+    /// Maximum unlockable rank (`>= 1`).
+    pub max_rank: u32 = 1
+    /// Node IDs that must each have `rank >= 1` before this node can unlock.
+    pub need: Vec<u32> = []
+    /// Node IDs that must all have `rank == 0` before this node can unlock.
+    pub excludes: Vec<u32> = []
+}
+
+@derive(Eq, Show)
+pub struct SkillTree {
+    priv nodes: Vec<SkillNode>
+    priv ranks: Vec<u32>
+    priv points: u32 = 0
+}
+
+pub fn skill_tree(nodes: [SkillNode]) -> SkillTree {
+    let kept: Vec<SkillNode> = []
+    let ranks: Vec<u32> = []
+    let seen = Set.new<u32>()
+    for n in nodes {
+        if kept.len() >= MOST_SKILLS { break }
+        if !seen.insert(n.id) { continue }
+        let node = n.clone()
+        node.cost = std.num.max(1u32, node.cost)
+        node.max_rank = std.num.max(1u32, node.max_rank)
+        kept.push(node)
+        ranks.push(0)
+    }
+    SkillTree { nodes: kept, ranks }
+}
+
+pub fn SkillTree.points(t: SkillTree) -> u32 { t.points }
+
+/// Adds `amount` unspent skill points (saturating at `std.u32.MAX`).
+pub fn SkillTree.grant(mut t: SkillTree, amount: u32) {
+    t.points = std.num.min(std.u32.MAX.to_u64(), t.points.to_u64() + amount.to_u64()).to_u32()
+}
+
+priv fn SkillTree.index(t: SkillTree, id: u32) -> Option<u64> {
+    for i in 0..t.nodes.len() {
+        if t.nodes[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn SkillTree.rank(t: SkillTree, id: u32) -> u32 {
+    if t.index(id) is .Some(i) { t.ranks[i] } else { 0 }
+}
+
+pub fn SkillTree.has(t: SkillTree, id: u32) -> bool { t.rank(id) > 0 }
+
+pub fn SkillTree.can_unlock(t: SkillTree, id: u32) -> bool {
+    let .Some(i) = t.index(id) else { return false }
+    if t.ranks[i] >= t.nodes[i].max_rank || t.points < t.nodes[i].cost { return false }
+    for req in t.nodes[i].need {
+        let .Some(j) = t.index(req) else { return false }
+        if t.ranks[j] == 0 { return false }
+    }
+    for ex in t.nodes[i].excludes {
+        if t.rank(ex) != 0 { return false }
+    }
+    true
+}
+
+/// Spends `node.cost` points and increments rank by 1 when `can_unlock(id)` is true.
+pub fn SkillTree.unlock(mut t: SkillTree, id: u32) -> bool {
+    if !t.can_unlock(id) { return false }
+    let .Some(i) = t.index(id) else { return false }
+    t.points -= t.nodes[i].cost
+    t.ranks[i] += 1
+    true
+}
+
+/// Returns `true` when decrementing `id` would not orphan any unlocked dependent node.
+pub fn SkillTree.can_refund(t: SkillTree, id: u32) -> bool {
+    let .Some(i) = t.index(id) else { return false }
+    if t.ranks[i] == 0 { return false }
+    if t.ranks[i] >= 2 { return true }
+    for j in 0..t.nodes.len() {
+        if t.ranks[j] > 0 && t.nodes[j].need.contains(id) { return false }
+    }
+    true
+}
+
+/// Decrements rank of `id` by 1 and returns `node.cost` points when `can_refund(id)` is true.
+pub fn SkillTree.refund(mut t: SkillTree, id: u32) -> bool {
+    if !t.can_refund(id) { return false }
+    let .Some(i) = t.index(id) else { return false }
+    t.ranks[i] -= 1
+    t.grant(t.nodes[i].cost)
+    true
+}
+
+/// Resets all ranks to 0 and restores every spent point to `points`.
+pub fn SkillTree.reset_all(mut t: SkillTree) {
+    let total = t.points.to_u64()
+    for i in 0..t.nodes.len() {
+        let extra = std.num.min(std.u32.MAX.to_u64(), t.ranks[i].to_u64() * t.nodes[i].cost.to_u64())
+        total = std.num.min(std.u32.MAX.to_u64(), total + extra)
+        t.ranks[i] = 0
+    }
+    t.points = total.to_u32()
+}
+
+priv fn SkillTree.wipe(mut t: SkillTree) {
+    t.points = 0
+    for i in 0..t.ranks.len() { t.ranks[i] = 0 }
+}
+
+/// Returns `true` if `need` edges contain a cycle or reference a missing node ID.
+pub fn SkillTree.has_cycle(t: SkillTree) -> bool {
+    let n = t.nodes.len()
+    if n == 0 { return false }
+    let indeg = Vec.filled(n, 0u64)
+    for i in 0..n {
+        for req in t.nodes[i].need {
+            let .Some(_) = t.index(req) else { return true }
+            indeg[i] += 1
+        }
+    }
+    let ready: Vec<u64> = []
+    for i in 0..n {
+        if indeg[i] == 0 { ready.push(i) }
+    }
+    let seen: u64 = 0
+    loop (k: u64 = 0) {
+        if k >= ready.len() { break }
+        let i = ready[k]
+        seen += 1
+        let id = t.nodes[i].id
+        for j in 0..n {
+            for req in t.nodes[j].need {
+                if req == id {
+                    indeg[j] -= 1
+                    if indeg[j] == 0 { ready.push(j) }
+                }
+            }
+        }
+        continue(k + 1)
+    }
+    seen < n
+}
+
+pub fn SkillTree.save(t: SkillTree, prefix: str, mut out: Save) {
+    // Save refuses an empty field name and reports it. Never write a partial save.
+    if prefix.is_empty() || prefix.len() > 60 { out.flag("", false) ; return }
+    out.count("${prefix}.pts", t.points.to_i64())
+    out.counts("${prefix}.r", [r.to_i64() for r in t.ranks])
+}
+
+/// Replaces `points` and all `ranks` from `saved`. Tampered values reset ranks and points to zero.
+pub fn SkillTree.load(mut t: SkillTree, prefix: str, saved: Saved, max_points: u32) {
+    t.wipe()
+    if prefix.is_empty() || prefix.len() > 60 { return }
+    let .Some(pts) = saved.count("${prefix}.pts", 0, max_points.to_i64()) else { return }
+    let many = t.nodes.len()
+    let .Some(rs) = saved.counts("${prefix}.r", many, 0, std.u32.MAX.to_i64()) else { return }
+    if rs.len() != many { return }
+    let ranks: Vec<u32> = []
+    for i in 0..many {
+        let r = rs[i].to_u32()
+        if r > t.nodes[i].max_rank { return }
+        ranks.push(r)
+    }
+    for i in 0..many {
+        if ranks[i] == 0 { continue }
+        for req in t.nodes[i].need {
+            let .Some(j) = t.index(req) else { return }
+            if ranks[j] == 0 { return }
+        }
+        for ex in t.nodes[i].excludes {
+            let r = if t.index(ex) is .Some(j) { ranks[j] } else { 0 }
+            if r != 0 { return }
+        }
+    }
+    t.ranks = ranks
+    t.points = pts.to_u32()
+}

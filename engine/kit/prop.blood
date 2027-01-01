@@ -1,0 +1,235 @@
+/// Loose things. Each meets the level as one ball. They do not hold one another up.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct PropHit {
+    pub bounced: bool = false
+    pub impact_speed: f32 = 0.0
+    pub at: Vec3 = Vec3 {}
+    pub normal: Vec3 = UP
+    /// Solids first, then faces of the ground.
+    pub which: Option<u64> = .None
+    pub surface: Surface = Surface {}
+}
+
+@derive(Copy, Eq, Show)
+pub struct Prop {
+    pub at: Vec3
+    pub prev_at: Vec3
+    pub turn: Turn = Turn {}
+    pub prev_turn: Turn = Turn {}
+    pub velocity: Vec3 = Vec3 {}
+    /// World axis times radians per second.
+    pub spin: Vec3 = Vec3 {}
+    pub radius: f32 = 0.35
+    pub gravity: f32 = 18.0
+    pub bounce: f32 = 0.35
+    pub friction: f32 = 6.0
+    pub sleeping: bool = false
+    /// Positive for a physical grip. Zero lets a distant object fly to the hand.
+    pub kg: f32 = 0.0
+    priv held: bool = false
+    priv grip_steps: u32 = 0
+    priv pressed: Pressed = Pressed {}
+}
+
+// The three sweeps can press against different faces in a corner.
+@derive(Copy, Eq, Show)
+priv struct Pressed {
+    first: Option<u64> = .None
+    second: Option<u64> = .None
+    third: Option<u64> = .None
+}
+
+priv fn prop_number(x: f32, usual: f32) -> f32 { if x.is_finite() { x } else { usual } }
+priv fn prop_vector(v: Vec3) -> Vec3 { if v.is_finite() { v } else { Vec3 {} } }
+priv fn prop_turn(t: Turn) -> Turn {
+    if t.x.is_finite() && t.y.is_finite() && t.z.is_finite() && t.w.is_finite() { t.tidy() } else { Turn {} }
+}
+
+pub fn prop(at: Vec3, radius: f32) -> Prop {
+    let start = prop_vector(at)
+    Prop { at: start, prev_at: start, radius: prop_number(radius, 0.35).max(0.05) }
+}
+
+priv fn Prop.prepare(mut p: Prop) {
+    p.at = prop_vector(p.at)
+    p.velocity = prop_vector(p.velocity)
+    p.spin = prop_vector(p.spin)
+    p.turn = prop_turn(p.turn)
+    p.kg = prop_number(p.kg, 0.0).max(0.0)
+    p.radius = prop_number(p.radius, 0.35).max(0.05)
+    p.gravity = prop_number(p.gravity, 18.0).max(0.0)
+    p.bounce = prop_number(p.bounce, 0.35).clamp(0.0, 0.95)
+    p.friction = prop_number(p.friction, 6.0).clamp(0.0, 20.0)
+}
+
+pub fn Prop.wake(mut p: Prop) {
+    p.prepare()
+    p.sleeping = false
+}
+
+/// Call before each step in the hand. A missing target lets go.
+pub fn Prop.hold_toward(mut p: Prop, target: Vec3, pull: f32, damp: f32) {
+    p.wake()
+    p.held = target.is_finite()
+    if !p.held { return }
+    let gain = prop_number(pull, 0.0).max(0.0)
+    let keep = prop_number(damp, 0.0).clamp(0.0, 1.0)
+    let delta = target.minus(p.at)
+    if p.kg > 0.0 {
+        let load = (p.kg / 1.5).sqrt().min(1.0)
+        let lag = 0.026 + 0.055 * load
+        let blend = 1.0 - (-STEP / (0.006 + 0.016 * load)).exp()
+        let tug = prop_vector(delta.times(gain / (14.0 * lag))).at_most(5.2)
+        p.velocity = p.velocity.times(keep).mix(tug, blend).at_most(5.2)
+        p.spin = p.spin.at_most(14.0)
+    } else {
+        p.velocity = prop_vector(p.velocity.times(keep).plus(delta.times(gain))).at_most(40.0)
+    }
+}
+
+/// Give the throw its own speed. The first pull into the hand must not add to it.
+pub fn Prop.launch(mut p: Prop, impulse: Vec3) {
+    p.wake()
+    p.held = false
+    p.grip_steps = 0
+    p.pressed = Pressed {}
+    p.velocity = prop_vector(impulse)
+    let axis = if p.velocity.level().length() > 0.000001 { UP } else { RIGHT }
+    p.spin = axis.cross(p.velocity).times(0.5 / p.radius).at_most(24.0)
+}
+
+pub fn Prop.step(mut p: Prop, solids: [Solid]) -> PropHit { p.step_on(solids, EmptyGround {}) }
+
+/// Return the hardest blow this step. A grazing touch costs no bounce.
+pub fn Prop.step_on<G: Ground>(mut p: Prop, solids: [Solid], land: G) -> PropHit {
+    p.prepare()
+    p.prev_at = p.at
+    p.prev_turn = p.turn
+    let hit = PropHit {}
+    let held = p.held
+    p.held = false
+    let last = p.pressed
+    p.pressed = Pressed {}
+    if p.sleeping { return hit }
+    // A rising floor can already overlap the ball before its first sweep.
+    let s = Slid { middle: p.at, velocity: p.velocity, ground: .None, bumped: false }
+    free(land, mut s, p.radius, solids)
+    p.at = s.middle
+    p.velocity = s.velocity
+    if held {
+        if p.grip_steps < 17 { p.grip_steps += 1 }
+    } else {
+        // On release, keep the motion of the hand, not the rush to catch up to it.
+        if p.grip_steps > 0 {
+            let control = ((p.grip_steps.to_f32() * STEP - 0.12) / 0.15).clamp(0.0, 1.0)
+            let limit = 3.4 - 1.1 * (p.kg / 1.5).sqrt().min(1.0)
+            let share = control * (limit / p.velocity.length().max(1.0)).min(1.0)
+            p.velocity = p.velocity.times(share)
+            p.spin = p.spin.times(share)
+            p.grip_steps = 0
+        }
+        p.velocity.y -= p.gravity * STEP
+    }
+    let left = STEP
+    let floor = false
+    let rest = (2.0 * STEP * p.gravity).max(0.6)
+    for i in 0..3u32 {
+        let speed = p.velocity.length()
+        if !(speed > 0.000001 && speed.is_finite() && left > 0.0) { break }
+        let way = p.velocity.times(1.0 / speed)
+        let .Some(h) = meet_land(land, p.at, p.radius, way, speed * left, solids, .None) else {
+            p.at = p.at.plus(p.velocity.times(left))
+            break
+        }
+        p.at = p.at.plus(way.times((h.far - 0.001).max(0.0)))
+        left -= h.far / speed
+        let inward = -p.velocity.dot(h.normal)
+        let bounce = if held || inward < rest { 0.0 } else { (p.bounce + prop_number(h.surface.bounce, 0.0)).clamp(0.0, 0.95) }
+        let face: Option<u64> = .Some(h.which)
+        if held {
+            if i == 0 { p.pressed.first = face }
+            if i == 1 { p.pressed.second = face }
+            if i == 2 { p.pressed.third = face }
+        }
+        let pressing = held && (last.first == face || last.second == face || last.third == face)
+        if !pressing && inward > hit.impact_speed {
+            hit = PropHit { bounced: bounce > 0.0, impact_speed: inward, at: h.at, normal: h.normal, which: .Some(h.which), surface: h.surface }
+        }
+        let tangent = p.velocity.plus(h.normal.times(inward))
+        let slow = p.friction * prop_number(h.surface.grip, 1.0).max(0.0) * STEP
+        let rolling = tangent.at_most((tangent.length() - slow).max(0.0))
+        // Gravity was paid for the whole step. Reflecting it all at an early
+        // floor hit can feed a small bounce forever. Use the mid-step speed.
+        let rebound = (inward - 0.5 * p.gravity * STEP * h.normal.y.max(0.0)).max(0.0) * bounce
+        p.velocity = rolling.plus(h.normal.times(rebound))
+        p.spin = h.normal.cross(rolling).times(1.0 / p.radius)
+        floor = floor || h.normal.y > GROUND_NORMAL
+    }
+    p.turn = prop_turn(p.turn.then(turn_about(p.spin.unit(), p.spin.length() * STEP)))
+    if floor && !held && p.velocity.length() < 0.12 && p.spin.length() < 0.25 {
+        p.sleeping = true
+        p.velocity = Vec3 {}
+        p.spin = Vec3 {}
+    }
+    hit
+}
+
+/// Instead of step, swing about a fixed base until the centre is level with it.
+/// Start upright. The first nudge decides which side it falls on.
+pub fn Prop.topple(mut p: Prop, base: Vec3, toward: Vec3) {
+    p.prepare()
+    p.prev_at = p.at
+    p.prev_turn = p.turn
+    p.held = false
+    p.grip_steps = 0
+    p.pressed = Pressed {}
+    if p.sleeping || !base.is_finite() { return }
+    let arm = p.at.minus(base)
+    let length = arm.length()
+    if !(length > 0.000001 && length.is_finite() && arm.y > 0.0) { return }
+    let way = arm.level().unit_or(prop_vector(toward).level().unit())
+    if way == (Vec3 {}) { return }
+    let axis = UP.cross(way)
+    let speed = p.spin.dot(axis).max(0.15) + (arm.level().length() / length) * p.gravity / length * STEP
+    let left = std.f32.atan2(arm.y, arm.level().length())
+    let down = speed * STEP >= left
+    let turn = turn_about(axis, (speed * STEP).min(left))
+    p.turn = p.turn.then(turn).tidy()
+    p.at = base.plus(if down { way.times(length) } else { turn.apply(arm) })
+    p.sleeping = down
+    p.spin = if down { Vec3 {} } else { axis.times(speed) }
+    p.velocity = p.spin.cross(p.at.minus(base))
+}
+
+pub fn Prop.seen_at(p: Prop, between: f32) -> Vec3 {
+    prop_vector(p.prev_at).mix(prop_vector(p.at), prop_number(between, 1.0).clamp(0.0, 1.0))
+}
+pub fn Prop.seen_turn(p: Prop, between: f32) -> Turn {
+    prop_turn(p.prev_turn).mix(prop_turn(p.turn), prop_number(between, 1.0).clamp(0.0, 1.0))
+}
+
+@derive(Copy, Eq, Show)
+pub struct Vortex {
+    pub base: Vec3
+    pub height: f32 = 25.0
+    pub bottom_radius: f32 = 3.0
+    pub top_radius: f32 = 9.0
+    pub swirl: f32 = 6.0
+    pub pull: f32 = 60.0
+    pub lift: f32 = 60.0
+}
+
+/// Acceleration in metres per second squared. Move the base to move the wind.
+pub fn Vortex.accel(v: Vortex, at: Vec3) -> Vec3 {
+    let d = at.minus(v.base)
+    if !d.is_finite() || !v.height.is_finite() || v.height <= 0.0 || d.y < 0.0 || d.y > v.height { return Vec3 {} }
+    let radius = v.bottom_radius + (v.top_radius - v.bottom_radius) * (d.y / v.height)
+    let away = d.level()
+    let far = away.length()
+    if !(radius.is_finite() && far < radius) { return Vec3 {} }
+    let out = away.unit()
+    let wind = UP.cross(out).times(v.swirl).minus(out.times(v.pull)).plus(UP.times(v.lift))
+    prop_vector(wind.times(soft(radius, 0.0, far)))
+}

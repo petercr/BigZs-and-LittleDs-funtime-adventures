@@ -166,6 +166,23 @@ fn Painter.build_inspect_json(
     w.field_f64("mist", safe_f64(picture.mist))
     w.end_object()
 
+    // Light and air as the game set them, for `orc see --match`. Colours are RRGGBBAA.
+    w.key("look")
+    w.begin_object()
+    w.key("sun") ; write_vec3(mut w, picture.sun)
+    w.field_str("sunColor", picture.sun_color.hex())
+    w.field_str("sky", picture.sky.hex())
+    w.field_str("horizon", picture.horizon.hex())
+    w.field_f64("shade", safe_f64(picture.shade))
+    w.field_f64("vivid", safe_f64(picture.vivid))
+    w.field_f64("exposure", safe_f64(picture.exposure))
+    w.field_f64("clouds", safe_f64(picture.clouds))
+    w.field_f64("stars", safe_f64(picture.stars))
+    w.field_f64("haze", safe_f64(picture.haze))
+    w.field_f64("mist", safe_f64(picture.mist))
+    w.field_bool("painted", p.skies.files.len() > 0 && picture.painted.mix > 0.0)
+    w.end_object()
+
     // Per-thing world bounds, visibility, and triangles (union across multi-mesh models; matches drawStats.things).
     let n_things = picture.things.len()
     let has_box: Vec<bool> = Vec.filled(n_things, false)
@@ -197,7 +214,8 @@ fn Painter.build_inspect_json(
     for i in 0..n_things {
         if !has_box[i] { continue }
         let tris: u64 = 0
-        for m in p.meshes_of(picture.things[i].shape) { tris += (p.counts[m.to_u64()] / 3).to_u64() }
+        let (shape, form) = (picture.things[i].shape, p.form_near(picture.things[i], picture.camera.at))
+        for k in 0..p.mesh_count(shape) { let m = p.mesh_at(shape, k).to_u64() ; if p.is_shown(m, form) { tris += (p.counts[m] / 3).to_u64() } }
         drawn_things.push((i, tris))
         // Top triangle ranking counts only main-view seen mesh contributions before capping.
         if seen_tris[i] > 0 {

@@ -1,0 +1,33 @@
+/// The filter over the whole picture (`Picture.filter`). Its part of the last shader is put in only for a game that says `filters`; no other names
+/// these texts, so they aren't in it.
+namespace plain
+
+priv const DROPS: str = r#"  var bead_light = vec4f(0.0);
+  if (frame.filter_b.w > 0.0) {
+    let drop = on_lens(uv, frame.filter_b.w, frame.filter_c.w > 0.5);
+    uv = clamp(uv + drop.xy, vec2f(0.0), vec2f(1.0));
+    bead_light.w = drop.z;
+    if (drop.w > 0.0) {
+      let reflected = textureSampleLevel(light, smooth_, p.uv + vec2f(-0.008, -0.011), 0.0).rgb;
+      bead_light = vec4f(reflected * drop.w, drop.z);
+    }
+  }
+"#
+priv const NIGHT: str = r#"  if (frame.filter_a.w > 0.0) { gain *= 1.0 + 9.0 * frame.filter_a.w; }
+"#
+priv const DROP_LIGHT: str = r#"  if (any(bead_light > vec4f(0.0))) {
+    rgb = rgb * (1.0 - bead_light.w) + toned(clamp(bead_light.rgb * gain, vec3f(0.0), vec3f(60000.0)), frame.up.w);
+  }
+"#
+priv const COLOURS: str = r#"  // a bright drop over a bright place must not shine through the tint and the edges
+  if (any(frame.filter_a > vec4f(0.0))) { rgb = filtered(clamp(rgb, vec3f(0.0), vec3f(1.0)), off, p.at.xy); }
+"#
+
+/// Before `prepare`, which makes the shader.
+fn Painter.has_filters(mut p: Painter) { p.finish = filtered_finish() }
+fn filtered_finish() -> str {
+    let out = FINISH_WGSL.clone()
+    for (mark, text) in [("drops", DROPS), ("night", NIGHT), ("light in the drops", DROP_LIGHT), ("colours", COLOURS)] { out = out.replace("  // filter: $mark\n", text) }
+    out = out.replace("@fragment fn fs(", "$FILTER_WGSL@fragment fn fs(")
+    out
+}

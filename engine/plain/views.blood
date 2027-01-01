@@ -1,0 +1,95 @@
+/// A second view shares the main eye's instances, joints, lights and shadows.
+/// Only its camera changes. Each gets a frame of its own: writes precede all passes.
+namespace plain
+
+/// From id on: colour, depth, group to read it, frame, frame group, figure group, harm group.
+priv const VIEW_IDS: u32 = 7
+struct Target { id: u32, size: (u32, u32) }
+@derive(Copy)
+struct Face {
+    at: kit.Vec3
+    right: kit.Vec3
+    up: kit.Vec3
+    index: u64
+    distance: f32
+}
+fn nearest(mut faces: Vec<Face>, limit: u64, view: View, eye: kit.Vec3, index: u64, at: kit.Vec3, turn: kit.Turn, wide: f32, high: f32, reach: f32, front: f32) {
+    if wide <= 0.0 || high <= 0.0 || reach <= 0.0 { return }
+    let to = eye.minus(at)
+    let distance = to.dot(to)
+    let t = turn.tidy()
+    if distance > reach * reach || to.dot(t.apply(kit.vec3(0.0, 0.0, 1.0))) <= front { return }
+    let (right, up) = (t.apply(kit.RIGHT).times(wide * 0.5), t.apply(kit.UP).times(high * 0.5))
+    if !view.sees(Block { middle: at, halves: [right, up, kit.Vec3 {}] }) { return }
+    // Insert after ties, in picture order. Never store more than the limit.
+    let next = Face { at: at.minus(eye), right, up, index, distance }
+    let spot = 0u64
+    while spot < faces.len() && faces[spot].distance <= distance { spot += 1 }
+    if spot >= limit { return }
+    if faces.len() < limit { faces.push(next) }
+    let i = faces.len() - 1
+    while i > spot {
+        let prior = faces[i - 1]
+        faces[i] = prior
+        i -= 1
+    }
+    faces[spot] = next
+}
+
+fn Painter.fit_target(mut p: Painter, id: u32, size: (u32, u32)) {
+    let found = p.targets.view_of().find_index { t => t.id == id }
+    if found is .Some(i) {
+        if p.targets[i].size == size { return }
+        for n in [id + 2, id + 1, id] { p.out.free(n) }
+        p.targets[i].size = size
+    } else {
+        p.targets.push(Target { id, size })
+        p.out.buffer(id + 3, FRAME_BYTES, render.UNIFORM)
+        p.out.group(id + 4, FRAME_LAYOUT, [(.Uniform, id + 3)])
+    }
+    p.out.texture(id, size.0, size.1, 1, 1, .Rgba16Float, render.SAMPLED | render.TARGET)
+    p.out.texture(id + 1, size.0, size.1, 1, 1, .Depth32, render.TARGET)
+    p.out.group(id + 2, ONE_LAYOUT, [(.Texture, id), (.Sampler, SMOOTH)])
+}
+
+struct OtherView { id: u32, view: View, draws: Vec<Draw> }
+fn Painter.other_view(mut p: Painter, id: u32, size: (u32, u32), frame: [u8], matrix: [f32; 16], eye: kit.Vec3, rise: f32, right: kit.Vec3, up: kit.Vec3, ahead: kit.Vec3, wet: [f32; 4], see: [f32; 4], draws: [Draw], blocks: [Block], bytes: [u8], first: u32, mut more: std.bytes.Bytes) -> OtherView {
+    p.fit_target(id, size)
+    let (w, h) = (size.0.to_f32(), size.1.to_f32())
+    let b = std.bytes.Bytes.with_capacity(FRAME_BYTES)
+    // Keep the tone and mist beside the rays. Turn off relief and the main eye's peephole.
+    let _ = put(mut b, matrix) && put(mut b, [right.x, right.y, right.z, 0.0, up.x, up.y, up.z])
+    b.push_bytes(frame[92..96])
+    let _ = put(mut b, [ahead.x, ahead.y, ahead.z])
+    b.push_bytes(frame[108..124])
+    // The mist level in sun.w is measured from the eye that sees it.
+    let _ = put(mut b, [number_at(frame, 124) - rise])
+    b.push_bytes(frame[128..FRAME_SIZE_AT.to_u64()])
+    let _ = put(mut b, [w, h, 1.0 / w, 1.0 / h])
+    b.push_bytes(frame[240..FRAME_WET_AT.to_u64()])
+    let _ = put(mut b, wet)
+    b.push_bytes(frame[1056..1328])
+    let _ = put(mut b, see)
+    b.push_bytes(frame[1344..frame.len()])
+    p.out.write_buffer(id + 3, 0, b.view_of())
+    let sight = sight_of(matrix, eye)
+    sight.figures = id + 5
+    let view = View.Camera(sight)
+    let shown = only_seen(draws, seen_among(view, blocks), bytes, first, mut more)
+    OtherView { id, view, draws: shown }
+}
+
+fn paint_view<G: kit.Game, O: Others>(mut p: Painter, others: O, v: OtherView, sky: Option<u32>) {
+    p.out.pass(1, [render.ColorTarget { texture: v.id, clear: .Some([0.0, 0.0, 0.0, 1.0]) }], .Some(render.DepthTarget { texture: v.id + 1, clear: .Some(0.0) }))
+    p.out.use_group(0, v.id + 4)
+    p.out.use_group(1, p.light.group())
+    p.out.use_group(3, INNER_GROUP)
+    if !v.draws.is_empty() {
+        p.out.vertices(1, THINGS, 0)
+        light_things<G>(mut p, v.draws, THING_ALONE, v.id + 4, v.id + 6)
+    }
+    others.mirror(v.view, mut p)
+    p.out.use_group(0, v.id + 4)
+    p.paint_sky(sky)
+    p.out.end_pass()
+}
