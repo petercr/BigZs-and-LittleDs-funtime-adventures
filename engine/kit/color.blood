@@ -2,6 +2,9 @@
 ///
 ///     kit.rgb(0xFFCC00)               // red, green, blue, two digits each
 ///     kit.rgb(0x000000).faded(0.5)    // half see-through; only for words and boxes
+///     let coat = kit.rgb(0xC03028)
+///     let other_team = coat.shifted(0.5)
+///     let tired = coat.shifted(0.0, 0.6)
 namespace kit
 
 @derive(Copy, Eq, Show)
@@ -15,6 +18,48 @@ pub fn Color.mix(a: Color, b: Color, k: f32) -> Color {
     Color { r: part(a.r, b.r, k), g: part(a.g, b.g, k), b: part(a.b, b.b, k), a: part(a.a, b.a, k) }
 }
 priv fn part(x: u8, y: u8, k: f32) -> u8 { (x.to_f32() + (y.to_f32() - x.to_f32()) * k.clamp(0.0, 1.0) + 0.5).to_u8() }
+/// A colour by hue, strength and brightness, each 0 to 1. Hue: 0 red, a third green, two thirds blue, 1 red again.
+pub fn hsv(hue: f32, strong: f32, bright: f32) -> Color {
+    let h = wrap_unit(hue)
+    let s = if strong.is_nan() { 0.0 } else { strong.clamp(0.0, 1.0) }
+    let v = if bright.is_nan() { 0.0 } else { bright.clamp(0.0, 1.0) }
+    let sextant = h * 6.0
+    let i = sextant.floor()
+    let f = sextant - i
+    let p = v * (1.0 - s)
+    let q = v * (1.0 - s * f)
+    let t = v * (1.0 - s * (1.0 - f))
+    let slot = i.to_u32() % 6
+    if slot == 0 { rgb_unit(v, t, p) } else if slot == 1 { rgb_unit(q, v, p) } else if slot == 2 { rgb_unit(p, v, t) } else if slot == 3 { rgb_unit(p, q, v) } else if slot == 4 { rgb_unit(t, p, v) } else { rgb_unit(v, p, q) }
+}
+/// Hue, strength and brightness of a colour, each 0 to 1, the hue below 1.
+pub fn Color.hsv(c: Color) -> (f32, f32, f32) {
+    let r = c.r.to_f32() / 255.0
+    let g = c.g.to_f32() / 255.0
+    let b = c.b.to_f32() / 255.0
+    let high = r.max(g.max(b))
+    let low = r.min(g.min(b))
+    let span = high - low
+    let strong = if high == 0.0 { 0.0 } else { span / high }
+    let hue = if span == 0.0 { 0.0 } else if high == r { (g - b) / span / 6.0 } else if high == g { (2.0 + (b - r) / span) / 6.0 } else { (4.0 + (r - g) / span) / 6.0 }
+    (wrap_unit(hue), strong, high)
+}
+/// The same colour with its hue turned by `turn` (1 is once round), and strength and brightness times these. A turned hue doesn't keep how bright a colour looks: yellow looks brighter than blue with the same numbers.
+pub fn Color.shifted(c: Color, turn: f32, strong: f32 = 1.0, bright: f32 = 1.0) -> Color {
+    let t = if !turn.is_finite() { 0.0 } else { turn }
+    let k = if strong.is_nan() { 1.0 } else { strong }
+    let b = if bright.is_nan() { 1.0 } else { bright }
+    if t == 0.0 && k == 1.0 && b == 1.0 { return c }
+    let (h, s, v) = c.hsv()
+    Color { a: c.a, ..hsv(h + t, s * k, v * b) }
+}
+priv fn wrap_unit(x: f32) -> f32 {
+    if !x.is_finite() { return 0.0 }
+    let f = x - x.floor()
+    if f <= 0.0 || f >= 1.0 { 0.0 } else { f }
+}
+priv fn rgb_unit(r: f32, g: f32, b: f32) -> Color { Color { r: byte_of(r), g: byte_of(g), b: byte_of(b) } }
+priv fn byte_of(x: f32) -> u8 { (x.clamp(0.0, 1.0) * 255.0 + 0.5).to_u8() }
 /// Red, green and blue as light, 0 to 1: what shading reckons with. The formula of the sRGB standard (IEC 61966-2-1).
 pub fn Color.light(c: Color) -> Vec3 { vec3(as_light(c.r), as_light(c.g), as_light(c.b)) }
 priv fn as_light(v: u8) -> f32 {

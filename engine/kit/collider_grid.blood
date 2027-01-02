@@ -164,6 +164,46 @@ pub fn Heightfield.dent(mut g: Heightfield, at: Vec3, radius: f32, depth: f32, r
     changed
 }
 
+/// Distance in x and z to an axis-aligned box. 0 inside or on the edge.
+priv fn flatten_far(x: f32, z: f32, x0: f32, z0: f32, x1: f32, z1: f32) -> f32 {
+    let dx = if x < x0 { x0 - x } else if x > x1 { x - x1 } else { 0.0 }
+    let dz = if z < z0 { z0 - z } else if z > z1 { z - z1 } else { 0.0 }
+    vec3(dx, 0.0, dz).length()
+}
+
+/// Makes the ground level, as high as `at`, in a box of `wide` (along x) by `deep` (along z) metres around it. From there it runs out
+/// to the old ground within `edge` metres. True if a height changed.
+///
+///     if floor is .Some(h) && g.hills.flatten(h.at, 8.0, 6.0, 3.0) { g.land = g.hills.mesh(grass, rock) }
+pub fn Heightfield.flatten(mut g: Heightfield, at: Vec3, wide: f32, deep: f32, edge: f32) -> bool {
+    if !at.is_finite() || !wide.is_finite() || !(wide > 0.0) || !deep.is_finite() || !(deep > 0.0) || !edge.is_finite() || edge < 0.0 { return false }
+    let reach_x = wide * 0.5 + g.cell + edge
+    let reach_z = deep * 0.5 + g.cell + edge
+    let (left, right) = dent_range(at.x, reach_x, g.origin.x, g.cell, g.cols)
+    let (back, front) = dent_range(at.z, reach_z, g.origin.z, g.cell, g.rows)
+    if left == right || back == front { return false }
+    let x0 = at.x - wide * 0.5 - g.cell
+    let x1 = at.x + wide * 0.5 + g.cell
+    let z0 = at.z - deep * 0.5 - g.cell
+    let z1 = at.z + deep * 0.5 + g.cell
+    let want = at.y - g.origin.y
+    let changed = false
+    for row in back..front {
+        for col in left..right {
+            let v = grid_point(g, col, row)
+            let far = flatten_far(v.x, v.z, x0, z0, x1, z1)
+            // edge 0 is a step: only the larger box, no mix that would divide by 0
+            if far > 0.0 && !(edge > 0.0 && far < edge) { continue }
+            let old = g.heights[row * g.cols + col]
+            // mix can miss `want` by a bit; the box itself has to be exactly that high
+            let next = if far == 0.0 { want } else { old + (want - old) * Ease.Smooth.at(1.0 - far / edge) }
+            if !next.is_finite() { continue }
+            if next != old && g.set_height(col, row, next) { changed = true }
+        }
+    }
+    changed
+}
+
 /// World coordinates, with the same diagonal as grid_cell and a smooth normal across cells.
 pub fn Heightfield.mesh(g: Heightfield, low_color: Color, high_color: Color) -> Mesh {
     let m = Mesh.new()
@@ -175,11 +215,14 @@ pub fn Heightfield.mesh(g: Heightfield, low_color: Color, high_color: Color) -> 
             let right = if i + 1 == g.cols { k } else { k + 1 }
             let back = if j == 0 { k } else { k - g.cols }
             let front = if j + 1 == g.rows { k } else { k + g.cols }
-            // Halve before subtracting so even two opposite high peaks fit.
-            let x = g.heights[left] * 0.5 - g.heights[right] * 0.5
-            let z = g.heights[back] * 0.5 - g.heights[front] * 0.5
-            let scale = x.abs().max(z.abs()).max(g.cell)
-            let normal = vec3(x / scale, g.cell / scale, z / scale).unit()
+            // Halve before subtracting so even two opposite high peaks fit. At the edge the neighbour is one cell away and not two.
+            let across = if left == k || right == k { 1.0f32 } else { 0.5 }
+            let along = if back == k || front == k { 1.0f32 } else { 0.5 }
+            let x = (g.heights[left] * 0.5 - g.heights[right] * 0.5) * across
+            let z = (g.heights[back] * 0.5 - g.heights[front] * 0.5) * along
+            let level = g.cell * 0.5
+            let scale = x.abs().max(z.abs()).max(level)
+            let normal = vec3(x / scale, level / scale, z / scale).unit()
             let paint = low.mix(high, (g.heights[k] * 2.0 + 1.0).clamp(0.0, 1.0))
             let corner = m.painted(grid_point(g, i, j), normal, paint)
             if i == 0 || j == 0 { continue }

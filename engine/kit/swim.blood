@@ -1,0 +1,179 @@
+/// Wading, swimming, diving and sinking in a bog, for a walker.
+///
+///     // in `start`: lake: kit.water_plane(0.0, kit.Vec3 {}), swim: kit.swim(), air: kit.breath(18.0)
+///     // every step, in place of the hero's own:
+///     g.hero.steer.speed = 6.0 * g.swim.pace()                              // slower the deeper one wades
+///     if !g.swim.step(mut g.hero, want, i.axis(DIVE, JUMP), [g.lake], g.level) {
+///         g.hero.step(want, i.pressed(JUMP), i.holds(JUMP), g.level)
+///     }
+///     let _ = g.air.step(g.swim.underwater)                                 // what happens at 0 is the game's
+///     if g.swim.splashed { s.play(SPLASH, kit.How { loud: g.swim.splash_speed / 12.0 }) }
+///
+/// Call it in every step, on dry land too. Chest deep the walker floats up off its feet, at the same height as it waded in, and
+/// back on the ground it walks. Put somebody elsewhere with a fresh `kit.swim()`.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct Swim {
+    /// From the feet to the top of the head, metres.
+    pub tall: f32 = 1.65
+    /// How deep one stands before one swims, as a part of `tall`. One floats at that depth, too. Counts from 0.1 to 0.85.
+    pub float_at: f32 = 0.65
+    /// So high above the surface one can still get out: push against the edge and hold up. Metres; 0 is never.
+    pub climb: f32 = 0.6
+    /// How much of the body is under, 0 to 1. For wading, too.
+    pub depth: f32 = 0.0
+    /// It swims or is held by a bog, and `step` has moved it.
+    pub in_fluid: bool = false
+    /// The eyes are under, at nine tenths of `tall`.
+    pub underwater: bool = false
+    /// The tag of the fluid it is in, also when wading. 0 when dry.
+    pub fluid_tag: u32 = 0
+    /// The feet went in or came out in this step, and how fast up or down, metres a second: almost 0 from a beach, 12 from a
+    /// rock three metres high.
+    pub splashed: bool = false
+    pub splash_speed: f32 = 0.0
+    /// It jumped out at an edge in this step.
+    pub climbed: bool = false
+    priv leaps: bool = false
+    priv fell: f32 = 0.0
+}
+
+pub fn swim() -> Swim { Swim {} }
+
+/// Who swims goes on swimming until so much less is under, so that nobody changes to and fro on uneven ground.
+priv const LETS_GO: f32 = 0.06
+/// Bobbing up is never faster than this at the surface, metres a second.
+priv const BOB: f32 = 0.5
+
+/// One step. `want`: see `wish`. `rise`: -1 dives, 1 comes up. To swim where one looks, give the height of that way.
+/// True when it moved the walker. Then leave out the walker's own step.
+pub fn Swim.step(mut s: Swim, mut hero: Walker, want: Vec3, rise: f32, fluids: [Fluid], solids: [Solid]) -> bool {
+    s.step_on(mut hero, want, rise, fluids, solids, EmptyGround {})
+}
+
+/// As step, with static ground too.
+pub fn Swim.step_on<G: Ground>(mut s: Swim, mut hero: Walker, want: Vec3, rise: f32, fluids: [Fluid], solids: [Solid], land: G) -> bool {
+    let tall = prop_number(s.tall, 1.65).clamp(0.2, 1000.0)
+    let line = prop_number(s.float_at, 0.65).clamp(0.1, 0.85)
+    let radius = long(prop_number(hero.radius, 0.4))
+    let swam = s.in_fluid
+    let found = fluid_round(fluids, hero.at, radius.max(0.1))
+    s.look(hero, found, tall)
+    let .Some(f) = found else { s.leaps = false ; return false }
+    // nothing holds it back until it is at the top of its jump
+    if s.leaps && hero.steer.velocity.y > 0.0 { return false }
+    s.leaps = false
+    let sink = long(prop_number(f.sink_pull, 0.0))
+    let bog = sink > 0.0
+    if !bog && s.depth < (if swam { line - LETS_GO } else { line }) { return false }
+
+    let push = if want.is_finite() { want.level().at_most(1.0) } else { Vec3 {} }
+    let up = prop_number(rise, 0.0).clamp(-1.0, 1.0)
+    if up > 0.5 && !s.underwater && (!bog || s.depth < line) && push.length() > 0.1 {
+        if s.edge(hero.at, radius, push.unit(), f.surface_y, solids, land) is .Some(high) {
+            // straight up first, or a fast swimmer is under the planks before they are high enough
+            hero.steer.velocity = Vec3 {}
+            s.push_off(mut hero, high + 0.2)
+            s.climbed = true
+            return false
+        }
+    }
+    s.in_fluid = true
+    afloat(mut hero)
+
+    // how far under the line where it floats, metres
+    let below = f.surface_y - tall * line - hero.at.y
+    let gravity = long(prop_number(hero.steer.gravity, 24.0))
+    let lifts = long(prop_number(f.buoyancy, 28.0))
+    // Mud carries the weight. Water carries it exactly at the line, and its whole lift counts a tenth of the body below.
+    let force = if bog { -sink } else if lifts <= gravity { lifts * s.depth - gravity } else if below < 0.0 { gravity * below / (tall * line) } else { (lifts - gravity) * (below / (tall * 0.1)).min(1.0) }
+    // at the surface arms and streams lift nobody out
+    let hold = (below / 0.25).clamp(0.0, 1.0)
+    let flow = prop_vector(f.current)
+    if flow.y > 0.0 { flow.y *= hold }
+    let strokes = if up < 0.0 { up } else if bog { 0.0 } else { up * hold }
+    let drag = prop_number(f.drag, 4.5).clamp(2.0, 60.0)
+    let go = vec3(push.x, strokes, push.z).at_most(1.0).times(long(prop_number(f.swim_speed, 3.8))).plus(flow)
+    let goal = go.plus(UP.times(force / drag))
+    let v = prop_vector(hero.steer.velocity)
+    // what only comes nearer never arrives
+    v = if v.far_from(goal) < 0.002 { goal } else { v.mix(goal, drag * STEP) }
+    if !bog {
+        v.y = v.y.min((below * 8.0).max(BOB))
+        if go.y == 0.0 && below.abs() < 0.001 && v.y.abs() < 0.01 { v.y = 0.0 }
+    }
+    let to = slide_on(hero.at.plus(UP.times(radius)), radius, v.times(STEP), v, solids, land)
+    hero.at = to.middle.minus(UP.times(radius))
+    hero.steer.velocity = to.velocity
+    hero.bumped = to.bumped
+    true
+}
+
+/// How fast one walks in it: 1 on dry land, 0.6 chest deep.
+pub fn Swim.pace(s: Swim) -> f32 { 1.0 - 0.4 * (prop_number(s.depth, 0.0) / prop_number(s.float_at, 0.65).clamp(0.1, 0.85)).clamp(0.0, 1.0) }
+
+/// Jumps `high` metres up out of the fluid, which doesn't hold it back on the way. Call it before `step`: for a leap in open
+/// water, or for a kick that frees from a bog. Only who swims or is held has something to push off from: on land, when wading
+/// and in the air it does nothing, however often it is asked.
+pub fn Swim.leap(mut s: Swim, mut hero: Walker, high: f32) { if s.in_fluid { s.push_off(mut hero, high) } }
+
+priv fn Swim.push_off(mut s: Swim, mut hero: Walker, high: f32) {
+    let g = long(prop_number(hero.steer.gravity, 24.0))
+    let speed = (2.0 * g * long(prop_number(high, 0.0))).sqrt()
+    if !(speed > 0.0 && speed.is_finite()) { return }
+    afloat(mut hero)
+    hero.steer.velocity = vec3(hero.steer.velocity.x, speed, hero.steer.velocity.z)
+    s.leaps = true
+    s.in_fluid = false
+}
+
+/// What the game and the picture ask about, from where the walker is now.
+priv fn Swim.look(mut s: Swim, hero: Walker, found: Option<Fluid>, tall: f32) {
+    let was_wet = s.depth > 0.0
+    // who lands in a puddle has stopped already when it shows
+    let fell = s.fell
+    s.fell = prop_number(hero.steer.velocity.y, 0.0).abs()
+    let under = if found is .Some(f) { f.surface_y - hero.at.y } else { 0.0 }
+    s.depth = (under / tall).clamp(0.0, 1.0)
+    s.underwater = under > tall * 0.9
+    s.fluid_tag = if found is .Some(f) { f.tag } else { 0 }
+    s.splashed = was_wet != (s.depth > 0.0)
+    s.splash_speed = if s.splashed { s.fell.max(fell) } else { 0.0 }
+    s.in_fluid = false
+    s.climbed = false
+}
+
+/// How far up the feet have to go to stand on what is ahead. None: there is no edge, or it is too high.
+priv fn Swim.edge<G: Ground>(s: Swim, feet: Vec3, radius: f32, way: Vec3, surface_y: f32, solids: [Solid], land: G) -> Option<f32> {
+    let climb = long(prop_number(s.climb, 0.6))
+    let most = surface_y + climb - feet.y + 0.05
+    if !(climb > 0.0 && most > 0.0) { return .None }
+    let from = feet.plus(UP.times(radius))
+    let room = if meet_land(land, from, radius, UP, most, solids, .None) is .Some(h) { h.far } else { most }
+    let above = from.plus(UP.times(room))
+    let wall = if meet_land(land, from, radius, way, 0.25, solids, .None) is .Some(h) { h.normal.y <= GROUND_NORMAL } else { false }
+    // the top of a leaning bank lies farther back than that of a wall
+    for more in [0.3f32, 0.8, 1.3] {
+        let over = radius + more
+        if meet_land(land, above, radius, way, over, solids, .None).is_some() { return .None }
+        if meet_land(land, above.plus(way.times(over)), radius, DOWN, room, solids, .None) is .Some(top) && top.normal.y > GROUND_NORMAL {
+            let high = room - top.far
+            // A jetty on posts has no wall to touch. What rises less than this may be a beach, and there one walks.
+            return if wall || high > over { .Some(high) } else { .None }
+        }
+        if !wall { return .None }
+    }
+    .None
+}
+
+/// Off its feet: nothing of a jump or of the ground before is left.
+priv fn afloat(mut hero: Walker) {
+    hero.stands_on = .None
+    hero.standing_static = false
+    hero.ground_surface = Surface {}
+    hero.steer.rising = false
+    hero.steer.jumped = false
+    hero.steer.since_press = LONG_AGO
+    hero.steer.since_ground = LONG_AGO
+}

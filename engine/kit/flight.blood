@@ -1,0 +1,328 @@
+/// Getting about in the air: packs that push a walker, wings that carry one, and a drone that looks around.
+///
+///     // in the struct `boost: kit.BoostPack, pack: kit.Jetpack`, and in `start`:
+///     boost: kit.boost_pack(2), pack: kit.jetpack(3.5)          // two bursts in the air, 3.5 seconds of thrust
+///     // every step, right after the hero's, with the same `want` and the same press:
+///     g.hero.step(want, i.pressed(JUMP), i.holds(JUMP), g.level)
+///     if g.boost.step(mut g.hero, i.pressed(JUMP), want) { s.play(.Jump, kit.How {}) }
+///     let _ = g.pack.step(mut g.hero, i.holds(BOOST), want)
+///     // in `draw`: `g.pack.thrusting` for the flame, `g.pack.fuel.share()` for the bar
+///
+/// Packs only change the speed of the walker. Its own step moves it, so it meets walls, roofs and the ground as always.
+/// Leave them out of a step in which something else holds the walker: a ladder, a ledge, a seat.
+///
+///     // when it opens: g.wings = kit.wingsuit() ; g.wings.yaw = g.eye.yaw
+///     // every step while it is open, and then not the hero's own:
+///     g.wings.step(mut g.hero, i.axis(LEFT, RIGHT), i.axis(AHEAD, BACK), kit.Vec3 {}, g.level)
+///     if g.hero.on_ground() { g.gliding = false }
+///
+///     // every step while somebody steers the drone, and in `draw` what it sees:
+///     g.scout.step(i.axis(LEFT, RIGHT), i.axis(BACK, AHEAD), i.axis(DOWN, UP), i.now.look_x, i.now.look_y, g.level)
+///     p.camera = g.scout.camera(p.between, 60.0)
+namespace kit
+
+/// Bursts in the air, so many until it lands again: a second jump, or a dash.
+@derive(Copy, Eq, Show)
+pub struct BoostPack {
+    /// How many are left. Landing fills them up to `max_charges`, and never takes away more that were found.
+    pub charges: u32 = 2
+    pub max_charges: u32 = 2
+    /// Metres a second. A burst lifts by the same height at every moment of the way up, so quick presses gain nothing:
+    /// 9 is 1.7 m with a gravity of 24. A fall it ends first.
+    pub up_speed: f32 = 9.0
+    /// At least so fast where `wish` points. 16 is a dash.
+    pub forward_speed: f32 = 7.0
+    /// Whether a burst began in this step.
+    pub boosted: bool = false
+}
+
+pub fn boost_pack(max_charges: u32) -> BoostPack { BoostPack { charges: max_charges, max_charges } }
+
+/// One step, right after the walker's. Says whether a burst began. `pressed`: newly, in this step; it may be the key of the
+/// jump, because a press that made the walker jump makes no burst. Without a `wish` it goes straight up.
+pub fn BoostPack.step(mut b: BoostPack, mut hero: Walker, pressed: bool, wish: Vec3) -> bool {
+    b.boosted = false
+    if hero.on_ground() {
+        b.charges = std.num.max(b.charges, b.max_charges)
+        return false
+    }
+    if !pressed || hero.steer.jumped || b.charges == 0 { return false }
+    let go = air_wish(wish)
+    let much = go.length()
+    let level = hero.steer.velocity.level()
+    if much > 0.0 {
+        // where the stick points, and there no slower than before
+        let way = go.unit()
+        let along = level.dot(way)
+        let aside = level.minus(way.times(along))
+        level = way.times(along.max(air_number(b.forward_speed) * much)).plus(aside.times(1.0 - much))
+    }
+    let (rises, up) = (hero.steer.velocity.y.max(0.0), air_number(b.up_speed))
+    hero.steer.velocity = vec3(level.x, (rises * rises + up * up).sqrt(), level.z)
+    hero.in_flight()
+    // the press isn't kept for the next landing, and a late jump would only make it slower
+    hero.steer.since_press = LONG_AGO
+    hero.steer.since_ground = LONG_AGO
+    b.charges -= 1
+    b.boosted = true
+    true
+}
+
+/// A jet on the back: it lifts as long as the key is held and there is fuel.
+@derive(Copy, Eq, Show)
+pub struct Jetpack {
+    /// Seconds of thrust, see `kit.Breath`. After running dry it starts again with 35%. `ran_out` is for its last cough.
+    pub fuel: Breath
+    /// Metres a second, each second. Only what is more than the gravity of the walker lifts; less makes a fall slower.
+    pub thrust: f32 = 34.0
+    /// It rises at most so fast, metres a second. With 0 it hovers.
+    pub max_rise: f32 = 8.5
+    /// How fast it gets faster where `wish` points, and up to which speed. The walker's own `steer.air_grip` slows down
+    /// whoever is faster than `steer.speed`, so it takes more than that to fly faster than one runs.
+    pub air_accel: f32 = 24.0
+    pub air_speed: f32 = 9.0
+    /// Whether fuel comes back in the air too. Then short puffs may keep it up for ever.
+    pub air_refill: bool = false
+    /// Whether it burns in this step: for the flame and the sound.
+    pub thrusting: bool = false
+}
+
+pub fn jetpack(fuel_seconds: f32) -> Jetpack { Jetpack { fuel: breath(air_number(fuel_seconds)) } }
+
+/// One step, right after the walker's. Says whether it burns. It takes off from the ground by itself.
+pub fn Jetpack.step(mut j: Jetpack, mut hero: Walker, holds_thrust: bool, wish: Vec3) -> bool {
+    let grounded = hero.on_ground()
+    let burns = holds_thrust && !j.fuel.spent && j.fuel.left > 0.0
+    if burns || grounded || j.air_refill {
+        j.thrusting = j.fuel.step(holds_thrust)
+    } else {
+        j.thrusting = false
+        j.fuel.ran_out = false
+    }
+    if !j.thrusting { return false }
+    let pull = air_number(hero.steer.gravity) * STEP
+    // The walker moves by the mean of its speed before and after gravity. With half of that on top it rises as fast as
+    // `max_rise` says, and hovers without sinking.
+    let most = air_number(j.max_rise) + pull * 0.5
+    let now = hero.steer.velocity
+    let up = if now.y < most { (now.y + air_number(j.thrust) * STEP).min(most) } else { now.y }
+    // too weak to lift: it stays standing
+    if grounded && !(up > pull) { return true }
+    let go = air_wish(wish)
+    let level = now.level()
+    let limit = level.length().max(air_number(j.air_speed) * go.length())
+    level = level.plus(go.times(air_number(j.air_accel) * STEP)).at_most(limit)
+    hero.steer.velocity = vec3(level.x, up, level.z)
+    hero.in_flight()
+    true
+}
+
+/// A parachute or a wingsuit. It trades height for the way ahead, and speed for height, and never gains more than it gives:
+/// in still air nobody climbs back to where they began.
+@derive(Copy, Eq, Show)
+pub struct Glider {
+    /// Where the nose points, radians. Steering changes both. Set `yaw` when it opens.
+    pub yaw: f32 = 0.0
+    /// Below 0 it looks down.
+    pub pitch: f32 = -0.2
+    /// How far it is tipped over to the right, radians. It turns as it tips.
+    pub bank: f32 = 0.0
+    /// With hands off it settles at this speed and sinks so fast, metres a second.
+    pub cruise: f32 = 18.0
+    pub sink: f32 = 3.5
+    pub max_speed: f32 = 34.0
+    /// Radians a second, tipped over as far as it goes.
+    pub turn_rate: f32 = 1.8
+    /// How many times its own weight the wings carry at `cruise`. Slower they carry less, by the square: with 2 it drops
+    /// below 71% of `cruise`, until it is fast again.
+    pub lift: f32 = 2.0
+    /// How far the nose goes down and up.
+    pub lowest: f32 = -0.85
+    pub highest: f32 = 0.35
+    priv before: Option<Turn> = .None
+}
+
+/// Soft and slow, and open in a moment: it ends the fastest fall within some two metres.
+pub fn parachute() -> Glider { Glider { pitch: -0.41, cruise: 7.0, sink: 2.8, max_speed: 10.0, lift: 3.0 } }
+/// Fast and flat. It needs some 15 metres before it carries somebody who walked off an edge.
+pub fn wingsuit() -> Glider { Glider {} }
+
+/// How far it tips over, and how fast the nose goes up and down, radians and radians a second.
+priv const BANK: f32 = 0.7
+priv const NOSE: f32 = 1.5
+
+/// One step, instead of the walker's. `steer_x`: -1 left to 1 right. `pitch_y`: 1 pulls the nose up, -1 dives. `wind` in
+/// metres a second. After it `hero.on_ground()` says whether it has landed.
+pub fn Glider.step(mut g: Glider, mut hero: Walker, steer_x: f32, pitch_y: f32, wind: Vec3, solids: [Solid]) {
+    g.step_on(mut hero, steer_x, pitch_y, wind, solids, EmptyGround {})
+}
+
+/// The same with a static mesh or heightfield as well.
+pub fn Glider.step_on<G: Ground>(mut g: Glider, mut hero: Walker, steer_x: f32, pitch_y: f32, wind: Vec3, solids: [Solid], land: G) {
+    g.before = .Some(g.turn())
+    let gravity = air_number(hero.steer.gravity)
+    let cruise = air_number(g.cruise).max(0.5)
+    // at this angle it goes down by `sink` while it flies at `cruise`
+    let slope = (air_number(g.sink) / cruise).min(0.95)
+    let level = (1.0 - slope * slope).sqrt()
+    let trim = -std.f32.atan2(slope, level)
+    let (steer, pull) = (air_axis(steer_x), air_axis(pitch_y))
+
+    g.bank = (air_angle(g.bank) + (steer * BANK - air_angle(g.bank)).clamp(-0.035, 0.035)).clamp(-BANK, BANK)
+    g.yaw = turn_between(0.0, air_angle(g.yaw) - g.bank / BANK * air_number(g.turn_rate).min(20.0) * STEP)
+    let end = if pull > 0.0 { air_angle(g.highest).clamp(trim, 1.3) } else { air_angle(g.lowest).clamp(-1.3, trim) }
+    g.pitch = turn_towards(air_angle(g.pitch), trim + (end - trim) * pull.abs(), NOSE * STEP)
+
+    // the wings know only the air around them
+    let wind = if wind.is_finite() { wind.at_most(10000.0) } else { Vec3 {} }
+    let air = hero.steer.velocity.minus(wind)
+    let fell = air.minus(UP.times(gravity * STEP))
+    let (was, speed) = (air.length(), fell.length())
+    let way = fell.unit_or(DOWN)
+    // too slow for its wings it drops its nose by itself, and gets faster that way
+    let goal = way_of(g.yaw, (g.pitch - 0.8 * (1.0 - speed / cruise).max(0.0)).max(-1.3))
+    // Lift only turns the way it goes, as far as the wings carry at this speed. It never makes it faster.
+    let across = goal.minus(way.times(goal.dot(way)))
+    let off = std.f32.atan2(across.length(), goal.dot(way))
+    let fast = speed / cruise
+    let turn = off.min(gravity * air_number(g.lift) * fast * fast * STEP / speed.max(0.0001))
+    way = way.times(turn.cos()).plus(across.unit().times(turn.sin()))
+    // What it goes down makes it faster and what it goes up slower, to the last digit, so no climb is for nothing.
+    let go = way.times((was + speed) * 0.5 * STEP)
+    let left = long(was * was - 2.0 * gravity * go.y).sqrt()
+    // The air holds it back: more when it is fast, and more when the wings carry much, as in a tight turn.
+    let carries = turn * speed / STEP / (gravity * level).max(0.0001)
+    let drag = gravity * slope * (0.7 * left * left / (cruise * cruise) + 0.3 * carries * carries * cruise * cruise / (left * left).max(0.01))
+    left = left / (1.0 + drag * STEP / left.max(0.0001))
+    let most = air_number(g.max_speed)
+    if left > most { left = (left - 60.0 * STEP).max(most) }
+
+    let radius = long(hero.radius)
+    let from = hero.at.plus(UP.times(radius))
+    let trip = go.plus(wind.times(STEP))
+    let slid = slide_on(from, radius, trip, way.times(left).plus(wind), solids, land)
+    // held up by something, it hasn't fallen, and has no speed from that
+    let held = slid.middle.y - from.y - trip.y
+    let fast = slid.velocity.length()
+    if held > 0.0 && fast > 0.0 { slid.velocity = slid.velocity.times(long(fast * fast - 2.0 * gravity * held).sqrt() / fast) }
+    hero.at = slid.middle.minus(UP.times(radius))
+    hero.steer.velocity = slid.velocity
+    hero.bumped = slid.bumped
+    hero.steer.jumped = false
+    hero.steer.rising = false
+    hero.steer.since_press = LONG_AGO
+    hero.steer.since_ground = LONG_AGO
+    hero.lands(slid.ground, solids, land)
+}
+
+/// How a body is turned that flies with it: along its nose and tipped over. Between two steps, for `draw`.
+pub fn Glider.seen_turn(g: Glider, between: f32) -> Turn {
+    let now = g.turn()
+    if g.before is .Some(was) { was.mix(now, air_number(between).min(1.0)) } else { now }
+}
+priv fn Glider.turn(g: Glider) -> Turn {
+    turn_about(vec3(0.0, 0.0, 1.0), -air_angle(g.bank)).then(turn_about(RIGHT, air_angle(g.pitch))).then(turn_about(UP, air_angle(g.yaw))).tidy()
+}
+
+/// A small flying eye for looking around: it goes every way, stops when nobody steers, and stays near its `origin`.
+@derive(Copy, Eq, Show)
+pub struct Drone {
+    pub at: Vec3
+    pub prev_at: Vec3
+    /// Metres a second.
+    pub velocity: Vec3 = Vec3 {}
+    /// Where it looks, radians.
+    pub yaw: f32 = 0.0
+    pub tilt: f32 = 0.0
+    pub radius: f32 = 0.25
+    pub speed: f32 = 12.0
+    /// How fast its speed changes, also when it stops, metres a second, each second.
+    pub accel: f32 = 30.0
+    /// Ahead is level, whatever it looks at. Without it, it flies where it looks.
+    pub level: bool = false
+    /// It goes no farther than `max_range` from `origin`. Set `origin` in every step for a pilot who walks.
+    pub max_range: f32 = 120.0
+    pub origin: Vec3 = Vec3 {}
+    /// Whether it was held back by that in this step: for a picture that breaks up.
+    pub out_of_range: bool = false
+    /// How far it turned in this step.
+    priv turned: f32 = 0.0
+    priv raised: f32 = 0.0
+}
+
+/// A drone at this place, which is its `origin` too. It looks ahead (-z).
+pub fn drone(at: Vec3) -> Drone { Drone { at, prev_at: at, origin: at } }
+
+/// One step. `right`, `ahead`, `rise`: -1 to 1, seen from the drone. `look_x`, `look_y`: radians the mouse turned, right and up.
+pub fn Drone.step(mut d: Drone, right: f32, ahead: f32, rise: f32, look_x: f32, look_y: f32, solids: [Solid]) {
+    d.step_on(right, ahead, rise, look_x, look_y, solids, EmptyGround {})
+}
+
+/// The same with a static mesh or heightfield as well.
+pub fn Drone.step_on<G: Ground>(mut d: Drone, right: f32, ahead: f32, rise: f32, look_x: f32, look_y: f32, solids: [Solid], land: G) {
+    d.prev_at = d.at
+    let (yaw, tilt) = (air_angle(d.yaw), air_angle(d.tilt).clamp(-1.45, 1.45))
+    d.yaw = turn_between(0.0, yaw - air_angle(look_x))
+    d.tilt = (tilt + air_angle(look_y)).clamp(-1.45, 1.45)
+    d.turned = turn_between(yaw, d.yaw)
+    d.raised = d.tilt - tilt
+
+    let speed = air_number(d.speed)
+    let nose = way_of(d.yaw, if d.level { 0.0 } else { d.tilt })
+    let want = nose.times(air_axis(ahead)).plus(RIGHT.turned(d.yaw).times(air_axis(right))).plus(UP.times(air_axis(rise)))
+    let had = if d.velocity.is_finite() { d.velocity.at_most(10000.0) } else { Vec3 {} }
+    d.velocity = had.towards(want.at_most(1.0).times(speed), air_number(d.accel) * STEP)
+
+    // Its pilot may have gone away from it. Then it comes back as fast as it flies, and not in one jump.
+    let home = if d.origin.is_finite() { d.origin } else { d.at }
+    let reach = air_number(d.max_range).max(d.at.far_from(home) - speed * STEP)
+    let goal = d.at.plus(d.velocity.times(STEP))
+    d.out_of_range = goal.far_from(home) > reach
+    if d.out_of_range {
+        let out = goal.minus(home).unit()
+        goal = home.plus(out.times(reach))
+        d.velocity = d.velocity.minus(out.times(long(d.velocity.dot(out))))
+    }
+    let radius = air_number(d.radius)
+    let slid = slide_on(d.at, radius, goal.minus(d.at), d.velocity, solids, land)
+    // a wall can turn its way outwards
+    let over = slid.middle.far_from(home) - reach
+    if over > 0.0 { slid = slide_on(slid.middle, radius, home.minus(slid.middle).at_most(over), slid.velocity, solids, land) }
+    d.at = slid.middle
+    d.velocity = slid.velocity
+}
+
+/// What it sees, between two steps. `lens` in degrees.
+pub fn Drone.camera(d: Drone, between: f32, lens: f32) -> Camera {
+    let k = air_number(between).min(1.0)
+    let way = way_of(air_angle(d.yaw) - d.turned * (1.0 - k), air_angle(d.tilt) - d.raised * (1.0 - k))
+    looking(d.prev_at.mix(d.at, k), way, degrees(air_number(lens)))
+}
+
+/// Stands on this from now on, as after its own step, so that it goes along when that moves.
+priv fn Walker.lands<G: Ground>(mut hero: Walker, on: Option<u64>, solids: [Solid], land: G) {
+    hero.stands_on = on
+    hero.standing_static = false
+    hero.ground_surface = Surface {}
+    let .Some(i) = on else { return }
+    if i < solids.len() {
+        hero.ground = solids[i]
+        hero.ground_surface = solids[i].surface
+    } else {
+        hero.standing_static = true
+        hero.ground_surface = land.material(i - solids.len())
+    }
+}
+
+/// Off the ground, and letting go of the jump key no longer cuts its speed in half.
+priv fn Walker.in_flight(mut hero: Walker) {
+    hero.stands_on = .None
+    hero.steer.rising = false
+}
+
+/// What a game may set to anything: none and below 0 count as 0, and nothing is faster than 10 km a second.
+priv fn air_number(x: f32) -> f32 { if x.is_nan() { 0.0 } else { x.clamp(0.0, 10000.0) } }
+/// An angle a game may have set to anything, and a stick from -1 to 1.
+priv fn air_angle(x: f32) -> f32 { if x.is_finite() { x.clamp(-1000.0, 1000.0) } else { 0.0 } }
+priv fn air_axis(x: f32) -> f32 { if x.is_nan() { 0.0 } else { x.clamp(-1.0, 1.0) } }
+priv fn air_wish(wish: Vec3) -> Vec3 { if wish.is_finite() { wish.level().at_most(1.0) } else { Vec3 {} } }

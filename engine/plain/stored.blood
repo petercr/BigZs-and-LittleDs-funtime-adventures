@@ -1,0 +1,394 @@
+/// Where old surfaces are kept once they are drawn (low and medium): working out a worn wall anew for each pixel of each picture costs a small card
+/// half of its time, reading it costs next to nothing. Each side of a worn box is halved and halved again until a piece of it is as fine as it is
+/// seen, and each piece that is in view has a tile in the store. This part chooses the pieces and deals out the tiles; store_fill.blood draws them.
+namespace plain
+
+/// Points along one side of a tile. Two on each side of it belong to its neighbours, so that its two smaller sizes don't mix in what lies beside it.
+priv const TILE: u32 = 64
+priv const TILE_NET: f32 = 60.0
+/// Tiles in a row of the store.
+priv const TILES_WIDE: u32 = 16
+/// A side is cut into cells of half a metre, a very large one into larger ones, and a cell into 16 by 16 at most: 0.5 mm from point to point.
+priv const CELL: f32 = 0.5
+priv const FINEST: u64 = 4
+/// A piece is never more than so many times the finest, doubled as often: 16 m.
+priv const COARSEST: u64 = 9
+/// Points of the store for each pixel, where there is room for them. With 0.6 the joints of a brick wall were gone from 3 m on (tried by eye).
+priv const FINENESS: f32 = 1.0
+/// A piece that needs more points than this along a side is halved.
+priv const ENOUGH: f32 = 72.0
+/// So much of it counts for what is out of view: if somebody turns round, it is there, only less fine.
+priv const BEHIND: f32 = 0.125
+/// After so many pictures without a change something counts as standing still. Some games move things only in every second picture.
+const STILL: u32 = 10
+/// What needs fewer points (some 13 pixels) is a speck and keeps its plain colour; what is out of view has to be larger, or a handful of bolts behind somebody's back
+/// would take the tiles of the wall in front.
+priv const SPECK: f32 = 13.0
+priv const SPECK_BEHIND: f32 = 40.0
+/// Entries of the table for one thing, and for all.
+priv const MOST_CELLS: u64 = 16384
+priv const MOST_ENTRIES: u64 = 65536
+/// Bit 31 of an entry: it doesn't name a tile but where the 256 finer entries of this cell begin.
+priv const FINER: u32 = 0x80000000
+
+/// A worn box in this picture. `slot`: its number for as long as it is there; `content`: changes with all that decides how it looks;
+/// `cell`: how wide its cells are; `first`: where its part of the table begins; `still`: for how many pictures neither it nor what it touches has changed;
+/// `there`: how far its age has come in, FADE for all of it.
+@derive(Copy)
+struct Sheet { thing: u64, slot: u64, at: kit.Vec3, turn: kit.Turn, half: kit.Vec3, content: u64, cell: f32, first: u64 = 0, still: u32 = STILL, there: u32 = 0 }
+/// Who turns old while one looks does so in so many pictures: half a second at sixty a second.
+const FADE: u32 = 30
+/// Counts for each how long it has been still. What is new here counts as still: nothing of it is drawn yet.
+/// `plain`: who stood there in the last picture without age. Only they turn old bit by bit, whoever comes into the picture is old at once.
+fn stand_still(mut sheets: Vec<Sheet>, before: [Sheet], plain: [bool]) {
+    let places: Map<u64, u64> = Map.new()
+    let known = false
+    for n in 0..sheets.len() {
+        let s = sheets[n]
+        let was = Option<u64>.Some(n)
+        if n >= before.len() || before[n].slot != s.slot {
+            if !known { known = true ; for i in 0..before.len() { places.insert(before[i].slot, i) } }
+            was = places.lookup(s.slot)
+        }
+        if was is .Some(i) { sheets[n].there = before[i].there ; sheets[n].still = if before[i].content == s.content && !tilted(s.turn, before[i].turn) { std.num.min(before[i].still + 1, STILL) } else { 0 } } else if s.thing < plain.len() && !plain[s.thing] { sheets[n].there = FADE }
+    }
+}
+/// Whether what was upwards for a thing is no longer so. Turned about the upright it still is.
+fn tilted(a: kit.Turn, b: kit.Turn) -> bool { a.back().apply(kit.UP).minus(b.back().apply(kit.UP)).length() > 0.0003 }
+/// How many cells lie along x, y and z.
+fn Sheet.cells(s: Sheet) -> (u64, u64, u64) { (cells_in(s.half.x, s.cell), cells_in(s.half.y, s.cell), cells_in(s.half.z, s.cell)) }
+/// A million at most, so that three of them multiplied stay a number: what is longer than that gets wider cells in `lay_out`.
+priv fn cells_in(half: f32, cell: f32) -> u64 { (half * 2.0 / cell - 0.0137).ceil().clamp(1.0, 1000000.0).to_u64() }
+/// Two that say how many, then all cells of its six sides.
+fn Sheet.entries(s: Sheet) -> u64 { let (x, y, z) = s.cells() ; 2 + 2 * (x * y + y * z + z * x) }
+/// How many cells a side has along its two ways, and where its part begins. The sides as in `side_lists`: across x, y and z, then the far ones.
+fn Sheet.side(s: Sheet, which: u64) -> (u64, u64, u64) {
+    let (x, y, z) = s.cells()
+    let k = which % 3
+    let begins = s.first + 2 + (if which > 2 { x * y + y * z + z * x } else { 0 }) + (if k > 0 { z * y } else { 0 }) + (if k > 1 { x * z } else { 0 })
+    if k == 0 { (z, y, begins) } else if k == 1 { (x, z, begins) } else { (x, y, begins) }
+}
+/// Half of a side along its two ways, and how far it lies out.
+fn Sheet.face(s: Sheet, which: u64) -> (f32, f32, f32) { let k = which % 3 ; if k == 0 { (s.half.z, s.half.y, s.half.x) } else if k == 1 { (s.half.x, s.half.z, s.half.y) } else { (s.half.x, s.half.y, s.half.z) } }
+
+/// A piece of a side: whose, which side, how often the finest is doubled, and where. All in one number, so that it can be looked up.
+@derive(Copy, Eq)
+struct Patch { slot: u64, side: u64, level: u64, i: u64, j: u64 }
+fn Patch.key(p: Patch) -> u64 { (p.slot << 45) | (p.side << 42) | (p.level << 38) | (p.i << 19) | p.j }
+fn piece_of(key: u64) -> Patch { Patch { slot: key >> 45, side: (key >> 42) & 7, level: (key >> 38) & 15, i: (key >> 19) & 0x7FFFF, j: key & 0x7FFFF } }
+/// The one that holds it and is so many times twice as wide.
+fn Patch.above(p: Patch, by: u64) -> Patch { Patch { slot: p.slot, side: p.side, level: p.level + by, i: p.i >> by, j: p.j >> by } }
+/// How wide it is, metres.
+fn Sheet.wide(s: Sheet, level: u64) -> f32 { s.cell / 16.0 * (1u32 << level.to_u32()).to_f32() }
+/// The coarsest piece that is asked for on that side: one is enough for all of it, unless it is very large.
+fn Sheet.root(s: Sheet, which: u64) -> u64 {
+    let (u, v, _) = s.face(which)
+    let level = 0u64
+    while level < COARSEST && s.wide(level) < 2.0 * u.max(v) { level += 1 }
+    level
+}
+
+/// A piece that should be there, whose it is among the sheets, and how many points it needs.
+@derive(Copy)
+struct Want { piece: Patch, sheet: u64, points: f32 }
+/// What one needs to know of a sheet to choose: the eye and the sides of the view by the sheet's own axes.
+struct Look { eye: kit.Vec3, bounds: Vec<Bound> }
+fn look_at(s: Sheet, sight: Sight) -> Look {
+    let back = s.turn.back()
+    let from = s.at.minus(sight.eye)
+    Look { eye: back.apply(from.times(-1.0)), bounds: [Bound { way: back.apply(b.way), off: b.off + b.way.dot(from) } for b in sight.bounds] }
+}
+/// How many points a piece needs along a side so that it is as fine as it is seen, or 0 when there is nothing of it. `pixels`: for each metre one
+/// metre away.
+priv fn points_and_seen(s: Sheet, look: Look, p: Patch, pixels: f32) -> (f32, bool) {
+    let (hu, hv, out) = s.face(p.side)
+    let wide = s.wide(p.level)
+    let (u0, v0) = (p.i.to_f32() * wide - hu, p.j.to_f32() * wide - hv)
+    if u0 >= hu || v0 >= hv { return (0.0, false) }
+    let (u1, v1) = ((u0 + wide).min(hu), (v0 + wide).min(hv))
+    let far = if p.side < 3 { 1.0f32 } else { -1.0 }
+    let (eu, ev, en) = match p.side % 3 { 0 => (look.eye.z, look.eye.y, look.eye.x * far), 1 => (look.eye.x, look.eye.z, look.eye.y * far), _ => (look.eye.x, look.eye.y, look.eye.z * far) }
+    let high = en - out
+    if !(high > 0.0) { return (0.0, false) }
+    let (du, dv) = ((u0 - eu).max(eu - u1).max(0.0), (v0 - ev).max(ev - v1).max(0.0))
+    let away = (du * du + dv * dv + high * high).sqrt().max(0.05)
+    // Seen from the side it has fewer pixels one way, and the card looks up to four times there. As fine as the other way would want it, a third of
+    // the store went to floors and walls that one looks along, and the wall in front was coarse for it. So the middle between both.
+    let points = wide * pixels * FINENESS / away * (high / away).sqrt()
+    let (cu, cv, cn, r) = ((u0 + u1) * 0.5, (v0 + v1) * 0.5, out * far, ((u1 - u0) * (u1 - u0) + (v1 - v0) * (v1 - v0)).sqrt() * 0.5 + 0.01)
+    let middle = match p.side % 3 { 0 => kit.vec3(cn, cv, cu), 1 => kit.vec3(cu, cn, cv), _ => kit.vec3(cu, cv, cn) }
+    for b in look.bounds { if b.way.dot(middle) + b.off < -r { return (points, false) } }
+    (points, true)
+}
+/// Somebody who looks: the main camera, a monitor's or that of a mirror on a wall. `pixels`: how many for a metre one metre away.
+struct Watch { sight: Sight, pixels: f32 }
+/// As many points as the one needs who sees it best, and whether it is more than a speck for anybody. `looks`: one for each of `eyes`, for this sheet.
+priv fn points_for_all(s: Sheet, looks: [Look], eyes: [Watch], p: Patch) -> (f32, bool) {
+    let (most, counts) = (0.0f32, false)
+    for k in 0..looks.len() {
+        let (full, seen) = points_and_seen(s, looks[k], p, eyes[k].pixels)
+        let points = if seen { full } else { full * BEHIND }
+        most = most.max(points)
+        if points >= (if seen { SPECK } else { SPECK_BEHIND }) { counts = true }
+    }
+    (most, counts)
+}
+/// For one who looks alone.
+fn choose(sheets: [Sheet], sight: Sight, pixels: f32, room: u64) -> Vec<Want> { choose_for(sheets, [Watch { sight: Sight { eye: sight.eye, bounds: sight.bounds.clone() }, pixels }], room) }
+/// Which of 128 heaps: four for each doubling.
+priv fn heap_of(points: f32) -> u64 { let n = points.to_bits() >> 21 ; if n < 480 { 0 } else { std.num.min(n - 480, 127).to_u64() } }
+/// The pieces that should be there, most needed first, `room` at most. What shows its plain colour otherwise gets one coarse piece each, and then
+/// whatever lacks the most points is halved until all are fine enough or the room is used up: so the far ones stay coarse first.
+fn choose_for(sheets: [Sheet], eyes: [Watch], room: u64) -> Vec<Want> {
+    let heaps: Vec<Vec<Want>> = []
+    for _ in 0..128u32 { heaps.push([]) }
+    let many = 0u64
+    let looks: Vec<Vec<Look>> = [[look_at(s, e.sight) for e in eyes] for s in sheets]
+    for n in 0..sheets.len() {
+        for side in 0..6u64 {
+            let root = sheets[n].root(side)
+            let (hu, hv, _) = sheets[n].face(side)
+            let wide = sheets[n].wide(root)
+            for i in 0..std.num.max((hu * 2.0 / wide - 0.001).ceil().to_u64(), 1) { for j in 0..std.num.max((hv * 2.0 / wide - 0.001).ceil().to_u64(), 1) {
+                let piece = Patch { slot: sheets[n].slot, side, level: root, i, j }
+                let (points, counts) = points_for_all(sheets[n], looks[n], eyes, piece)
+                if counts { heaps[heap_of(points)].push(Want { piece, sheet: n, points }) ; many += 1 }
+            } }
+        }
+    }
+    let low = 0u64
+    while many > room { if heaps[low].is_empty() { low += 1 } else { let n = heaps[low].len() - 1 ; heaps[low].truncate(n) ; many -= 1 } }
+    let out: Vec<Want> = Vec.with_capacity(many)
+    for back in 0..128u64 {
+        let h = 127 - back
+        // what is halved goes into the same heap or a lower one
+        let at = 0u64
+        while at < heaps[h].len() {
+            let w = heaps[h][at]
+            at += 1
+            if w.points <= ENOUGH || w.piece.level == 0 || many + 3 > room { out.push(w) ; continue }
+            let p = w.piece
+            many -= 1
+            for (x, y) in [(0u64, 0u64), (1, 0), (0, 1), (1, 1)] {
+                let half = Patch { slot: p.slot, side: p.side, level: p.level - 1, i: p.i * 2 + x, j: p.j * 2 + y }
+                let (points, _) = points_for_all(sheets[w.sheet], looks[w.sheet], eyes, half)
+                if points > 0.0 { heaps[std.num.min(heap_of(points), h)].push(Want { piece: half, sheet: w.sheet, points }) ; many += 1 }
+            }
+        }
+    }
+    out
+}
+
+/// What lies in a tile. `key` 0: nothing. `used`: the last picture that showed it; `made`: the picture in which it was drawn, from what, and with which
+/// sun and upwards, by the thing's own axes.
+@derive(Copy)
+/// `soft`: how many steps coarser was what it took the place of, two at most.
+struct Tile { key: u64 = 0, used: u64 = 0, made: u64 = 0, content: u64 = 0, sun: kit.Vec3 = kit.Vec3 {}, up: kit.Vec3 = kit.Vec3 {}, soft: u64 = 0, came: u64 = 0 }
+/// In so many pictures it gets sharp: a quarter of a second at sixty a second.
+priv const SHARPENS: u64 = 15
+/// How soft it is read now, in quarters of a step: quickly less at first, and the last of it slowly.
+fn Tile.softness(t: Tile, now: u64) -> u64 {
+    let age = now - t.came
+    if age >= SHARPENS { return 0 }
+    let left = SHARPENS - age
+    (t.soft * 4 * left * left + SHARPENS * SHARPENS - 1) / (SHARPENS * SHARPENS)
+}
+/// One to be drawn now: into which tile, which piece, of which sheet.
+@derive(Copy)
+struct Fill { tile: u64, piece: Patch, sheet: u64 }
+struct Tiles {
+    all: Vec<Tile> = []
+    /// Counts the pictures.
+    now: u64 = 0
+    /// Whether something is still to be drawn, or drawn anew, or gets sharp.
+    busy: bool = false
+    /// Whether something shows its plain colour because nothing of it is there yet.
+    bare: bool = false
+    /// The view turns so fast that nobody sees a piece get sharp: then it is so at once, or a whole turn would be soft.
+    hurry: bool = false
+}
+fn Tiles.new(many: u64) -> Tiles { Tiles { all: Vec.filled(many, Tile {}) } }
+/// How much is left free for what is still shown while finer pieces are on their way.
+fn Tiles.room(t: Tiles) -> u64 { t.all.len() - t.all.len() / 8 }
+priv fn turned_away(a: kit.Vec3, b: kit.Vec3) -> bool { a.dot(b) < 0.9962 }
+/// What is to be drawn for this picture, `most` at most: first something coarse for what shows nothing yet, then the wanted pieces in their order, and
+/// with what is left a few of those that were drawn under another sun or before their neighbour moved.
+fn Tiles.step(mut t: Tiles, wants: [Want], sheets: [Sheet], sun: kit.Vec3, most: u64, anew: u64) -> Vec<Fill> {
+    t.now += 1
+    // where a piece lies. Made anew each time: kept, it would put the code of a map into games that never come here
+    let place: Map<u64, u64> = Map.new()
+    for i in 0..t.all.len() { if t.all[i].key != 0 { place.insert(t.all[i].key, i) } }
+    let left = anew
+    let missing: Vec<u64> = []
+    for n in 0..wants.len() { if place.lookup(wants[n].piece.key()) is .Some(at) { t.all[at].used = t.now } else { missing.push(n) } }
+    let fills: Vec<Fill> = []
+    let covers: Vec<(Patch, u64)> = []
+    // how many steps too coarse that is which stands in for a piece
+    let lacks: Vec<(u64, u64)> = []
+    // where all of them are drawn now nothing coarse has to stand in for them
+    for n in missing {
+        if most >= t.all.len() { break }
+        let w = wants[n]
+        let root = std.num.max(sheets[w.sheet].root(w.piece.side), w.piece.level)
+        let covered = false
+        for by in 1..=(root - w.piece.level) {
+            if place.lookup(w.piece.above(by).key()) is .Some(at) { t.all[at].used = t.now ; covered = true ; if by > 1 && w.points >= 20.0 { lacks.push((std.num.min(by, 4), n)) } ; break }
+        }
+        if covered { continue }
+        // or finer ones than are wanted now
+        let p = w.piece
+        let some = 0u32
+        if p.level > 0 { for (x, y) in [(0u64, 0u64), (1, 0), (0, 1), (1, 1)] {
+            if place.lookup((Patch { slot: p.slot, side: p.side, level: p.level - 1, i: p.i * 2 + x, j: p.j * 2 + y }).key()) is .Some(at) { t.all[at].used = t.now ; some += 1 }
+        } }
+        if some == 4 { continue }
+        let cover = p.above(std.num.min(root - p.level, 2))
+        if !(covers.any { c => c.0 == cover }) { covers.push((cover, w.sheet)) }
+    }
+    // What lacks two steps or more gets something half as fine first, four times as much in the same time: an even wall that is a little soft is noticed
+    // far less than sharp and soft patches side by side. The softest first, or a far wall waits for every small thing that stands nearer.
+    for steps in [4u64, 3, 2] { for (by, n) in lacks {
+        if by != steps || fills.len() + covers.len() >= most { continue }
+        let up = wants[n].piece.above(1)
+        if !(covers.any { c => c.0 == up }) { covers.push((up, wants[n].sheet)) }
+    } }
+    for (piece, sheet) in covers { if fills.len() < most && t.put(mut place, piece, sheet) is .Some(at) { fills.push(Fill { tile: at, piece, sheet }) } }
+    for n in missing { if fills.len() < most && place.lookup(wants[n].piece.key()) is .None && t.put(mut place, wants[n].piece, wants[n].sheet) is .Some(at) { fills.push(Fill { tile: at, piece: wants[n].piece, sheet: wants[n].sheet }) } }
+    t.busy = missing.any { n => place.lookup(wants[n].piece.key()) is .None }
+    // whether something would still be plain
+    t.bare = false
+    for n in missing {
+        let there = false
+        for by in 0..=(COARSEST - wants[n].piece.level) { if place.lookup(wants[n].piece.above(by).key()) is .Some(_) { there = true ; break } }
+        if !there { t.bare = true ; break }
+    }
+    // the oldest first
+    let old: Vec<(u64, u64, u64)> = []
+    for n in 0..wants.len() {
+        let .Some(at) = place.lookup(wants[n].piece.key()) else { continue }
+        let (s, l) = (sheets[wants[n].sheet].turn.back(), t.all[at])
+        // while it falls or something slides along it nothing is drawn again: dirt and streaks would run over it
+        if sheets[wants[n].sheet].still < STILL { if l.content != sheets[wants[n].sheet].content || turned_away(l.up, s.apply(kit.UP)) { t.busy = true } ; continue }
+        if l.made > 0 && (l.content != sheets[wants[n].sheet].content || turned_away(l.sun, s.apply(sun)) || turned_away(l.up, s.apply(kit.UP))) { old.push((l.made, at, n)) }
+    }
+    if old.len() > 0 { t.busy = true }
+    old.sort_by { (a: (u64, u64, u64), b: (u64, u64, u64)) -> std.Ordering => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    for (_, at, n) in old { if fills.len() < most && left > 0 { left -= 1 ; fills.push(Fill { tile: at, piece: wants[n].piece, sheet: wants[n].sheet }) } }
+    // How soft each new one begins, by what was shown there up to now. First for all of them, for what comes in this picture was shown by nobody.
+    let begins: Vec<(u64, u64)> = []
+    for f in fills {
+        let was = t.all[f.tile]
+        if was.made > 0 { begins.push((was.soft, was.came)) ; continue }
+        let soft = 2u64
+        for by in 1..3u64 { if place.lookup(f.piece.above(by).key()) is .Some(at) && t.all[at].made > 0 { soft = std.num.min(by + (t.all[at].softness(t.now) + 2) / 4, 2) ; break } }
+        begins.push((if most >= t.all.len() || t.hurry { 0 } else { soft }, t.now))
+    }
+    for n in 0..fills.len() {
+        let (f, (soft, came)) = (fills[n], begins[n])
+        let s = sheets[f.sheet].turn.back()
+        t.all[f.tile] = Tile { key: f.piece.key(), used: t.now, made: t.now, content: sheets[f.sheet].content, sun: s.apply(sun), up: s.apply(kit.UP), soft, came }
+    }
+    for a in t.all { if a.key != 0 && a.used == t.now && a.softness(t.now) > 0 { t.busy = true } }
+    fills
+}
+/// A tile for it: one that is empty, or that which nobody has shown for the longest time. Nothing if all are shown now.
+priv fn Tiles.put(mut t: Tiles, mut place: Map<u64, u64>, piece: Patch, sheet: u64) -> Option<u64> {
+    let best = 0u64
+    for i in 0..t.all.len() { if t.all[i].used < t.all[best].used { best = i } }
+    if t.all[best].used == t.now { return .None }
+    if t.all[best].key != 0 { let _ = place.remove(t.all[best].key) }
+    place.insert(piece.key(), best)
+    t.all[best] = Tile { key: piece.key(), used: t.now }
+    .Some(best)
+}
+
+/// The table that the shader asks. The first part: 256 entries for each tile, which the cells use that are cut finer. Then for each sheet two numbers
+/// that say how many cells it has, and its cells. An entry: the tile and one more, and from bit 10 on the level of its piece; 0 for nothing.
+fn Tiles.table(t: Tiles, sheets: [Sheet], entries: u64) -> Vec<u32> {
+    let finer = t.all.len() * 256
+    let out: Vec<u32> = Vec.filled(finer + entries, 0u32)
+    let whose: Map<u64, u64> = Map.new()
+    for n in 0..sheets.len() {
+        let (x, y, z) = sheets[n].cells()
+        let doubled = 0u32
+        while CELL * (1u32 << doubled).to_f32() < sheets[n].cell { doubled += 1 }
+        out[sheets[n].first] = (x | (y << 16)).to_u32()
+        out[sheets[n].first + 1] = z.to_u32() | (doubled << 16) | ((sheets[n].there * 255 / FADE) << 24)
+        whose.insert(sheets[n].slot, n)
+    }
+    // the coarse ones first, and what is finer over them
+    for down in 0..=COARSEST {
+        let level = COARSEST - down
+        for at in 0..t.all.len() {
+            if t.all[at].key == 0 || t.all[at].used != t.now { continue }
+            let p = piece_of(t.all[at].key)
+            if p.level != level { continue }
+            let .Some(n) = whose.lookup(p.slot) else { continue }
+            let (wide, high, begins) = sheets[n].side(p.side)
+            let entry = ((at + 1) | (level << 10) | (t.all[at].softness(t.now) << 14)).to_u32()
+            if level >= FINEST {
+                let by = level - FINEST
+                for j in (p.j << by)..std.num.min((p.j + 1) << by, high) { for i in (p.i << by)..std.num.min((p.i + 1) << by, wide) { out[begins + j * wide + i] = entry } }
+                continue
+            }
+            let (ci, cj) = (p.i >> (FINEST - level), p.j >> (FINEST - level))
+            if ci >= wide || cj >= high { continue }
+            let cell = begins + cj * wide + ci
+            if (out[cell] & FINER) == 0 {
+                for k in at * 256..at * 256 + 256 { out[k] = out[cell] }
+                out[cell] = FINER | (at * 256).to_u32()
+            }
+            let block = (out[cell] ^ FINER).to_u64()
+            for j in (p.j << level)..((p.j + 1) << level) { for i in (p.i << level)..((p.i + 1) << level) { out[block + j % 16 * 16 + i % 16] = entry } }
+        }
+    }
+    out
+}
+/// Gives each its part of the table, and wider cells to all if that is more than there is room for. Those behind the end stay without and are plain.
+/// How many entries there are.
+fn lay_out(mut sheets: Vec<Sheet>, tiles: u64) -> u64 {
+    let most = MOST_CELLS
+    loop {
+        let at = tiles * 256
+        for s in mut sheets {
+            s.cell = CELL
+            while s.entries() > most { s.cell *= 2.0 }
+            s.first = at
+            at += s.entries()
+        }
+        if at - tiles * 256 <= MOST_ENTRIES { return at - tiles * 256 }
+        if most <= 64 { break }
+        most /= 4
+    }
+    let (kept, at): (Vec<Sheet>, u64) = ([], tiles * 256)
+    for s in sheets { if s.first + s.entries() <= tiles * 256 + MOST_ENTRIES { at = s.first + s.entries() ; kept.push(s) } }
+    sheets = kept
+    at - tiles * 256
+}
+
+/// Who was where in the picture before.
+@derive(Copy)
+struct Known { look: u64, at: kit.Vec3, slot: u64 }
+/// A game gives its things anew in every picture, so they are told by their place in it, by their look and by where they stand: a thing that moves
+/// keeps its number, and so does one before which another was put in. `looks`: what makes it another thing, size and colour among it.
+struct Slots { known: Vec<Known> = [], last: u64 = 0 }
+fn Slots.name(mut s: Slots, looks: [(u64, kit.Vec3)]) -> Vec<u64> {
+    let same = s.known.len() == looks.len()
+    for i in 0..looks.len() { if !same { break } ; if s.known[i].look != looks[i].0 { same = false } }
+    let (out, taken): (Vec<u64>, Set<u64>) = (Vec.filled(looks.len(), 0u64), Set.new())
+    if same { for i in 0..looks.len() { out[i] = s.known[i].slot } } else {
+        let places: Map<u64, u64> = Map.new()
+        for k in s.known { places.insert(marked(k.look, [k.at.x, k.at.y, k.at.z]), k.slot) }
+        for i in 0..looks.len() {
+            if places.lookup(marked(looks[i].0, [looks[i].1.x, looks[i].1.y, looks[i].1.z])) is .Some(slot) && !taken.contains(slot) { out[i] = slot ; taken.insert(slot) }
+        }
+        for i in 0..looks.len() {
+            if out[i] != 0 { continue }
+            if i < s.known.len() && s.known[i].look == looks[i].0 && !taken.contains(s.known[i].slot) { out[i] = s.known[i].slot ; taken.insert(out[i]) ; continue }
+            s.last = s.last % 0x7FFFF + 1
+            out[i] = s.last
+        }
+    }
+    s.known = [Known { look: looks[i].0, at: looks[i].1, slot: out[i] } for i in 0..looks.len()]
+    out
+}

@@ -21,23 +21,23 @@ struct Frame {
   nebula: vec4f,
   // width and height of the light, which may be larger than the screen, and one divided by each
   size: vec4f,
-  // the water's colour, and how high its waves go; its height above the camera, whether there is any, how clear it is, and shore foam (0..2)
+  // the water's colour, and how high its waves go; its height above the camera, 0 without water or 1 plus caustics, how clear it is, and shore foam (0..2)
   sea: vec4f,
   sea_at: vec4f,
   // two for each lamp: its place and reach, its light and how big it is
   lamps: array<vec4f, 32>,
   // one for each lamp: its first shadow map, or below 0 for none; how depth in it goes with distance, twice; looks into it
   lamp_shades: array<vec4f, 16>,
-  // a wet floor: its height above the camera, how wet, 0 without a mirror, 1 with one, 2 while the mirror is painted; the mirror's sizes
+  // a wet floor: its height above the camera, how wet, 0 without a mirror, 1 with one, 2 while the floor is painted, 3 for a wall mirror (see holds its plane); the mirror's sizes
   wet: vec4f,
   // one for each stuff: the layer of its picture and one more, 0 for none; how many pictures go on a metre; what brings the
   // picture to a mean brightness of 1 (laid.wgsl)
   laid: array<vec4f, 16>,
-  // light in dusty air: how much of it a metre scatters, how far one looks, in how many looks (beams.wgsl)
+  // light in dusty air: how much of it a metre scatters, how far one looks, in how many looks, whether any lamp has a beam (beams.wgsl)
   beams: vec4f,
   // point to keep in sight, relative to the eye, and radius there (zero when off). Negative radius gives a screen camera's offset
   see: vec4f,
-  // which way the wind blows (x, z), how strong, and how much of that comes in gusts; where the camera is in the world (wind.wgsl)
+  // which way the wind blows (x, z), how strong, and how much of that comes in gusts; where the camera is in the world (wind.wgsl). eye.w: how high waves run up a beach (surf.wgsl)
   wind: vec4f,
   eye: vec4f,
   // shadows of clouds: how far their pattern has moved, how many clouds go on a metre, how dark they are, 0 for none (air.wgsl)
@@ -49,6 +49,13 @@ struct Frame {
   filter_a: vec4f,
   filter_b: vec4f,
   filter_c: vec4f,
+  // Aim and cosine of the outer half angle (-2 for a point), inner cosine, beam, tangent of the outer half angle.
+  lamp_cones: array<vec4f, 16>,
+  lamp_soft: array<vec4f, 16>,
+  // Corners of the room and the place of the panorama, relative to the camera. low.w is its share, high.w its mean light.
+  room_low: vec4f,
+  room_high: vec4f,
+  room_at: vec4f,
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 

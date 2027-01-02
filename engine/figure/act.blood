@@ -17,7 +17,10 @@ pub struct Gaze { pub joint: str, pub tip: Option<str> = .None, pub to: model.Ve
 pub struct Morph { pub name: str, pub weight: f32 }
 
 /// What a figure does in one picture. The shares of `cues` add up to 1.
-pub struct Act { pub cues: Vec<Cue>, pub over: Vec<Over> = [], pub gazes: Vec<Gaze> = [], pub reaches: Vec<Reach> = [], pub floors: Vec<Floor> = [], pub morphs: Vec<Morph> = [] }
+pub struct Act { pub cues: Vec<Cue>, pub bends: Vec<ActBend> = [], pub over: Vec<Over> = [], pub gazes: Vec<Gaze> = [], pub reaches: Vec<Reach> = [], pub floors: Vec<Floor> = [], pub morphs: Vec<Morph> = [] }
+
+/// A turn about the figure's axes for just this pose.
+pub struct ActBend { pub joint: str, pub turn: model.Quat }
 
 /// Poses it. `at`, `turn` and `size` are the figure's, as ever. What isn't in the file is left out: `Body.lacks` says what.
 pub fn Figure.act(mut f: Figure, b: Body, a: Act) {
@@ -27,6 +30,14 @@ pub fn Figure.act(mut f: Figure, b: Body, a: Act) {
     f.reaching(b, a.reaches)
 }
 fn Figure.clips_of(mut f: Figure, b: Body, a: Act) {
+    if a.bends.is_empty() { f.clips_and_aims(b, a) ; return }
+    // A game may already have set persistent turns with Figure.bend.
+    let kept = f.bends.clone()
+    for x in a.bends { f.bend(b.joint(x.joint), x.turn) }
+    f.clips_and_aims(b, a)
+    f.bends = move kept
+}
+priv fn Figure.clips_and_aims(mut f: Figure, b: Body, a: Act) {
     f.mix.clear(b.model)
     for q in a.cues { f.cue(b, q, part(q.share)) }
     // what hangs further out is laid on later
@@ -170,8 +181,13 @@ pub struct Glow { pub joint: Joint, pub at: model.Vec3, pub light: [f32; 3], pub
 
 priv const MOST_GLOWS: u64 = 8
 /// What glows in it, the strongest first, eight at most: one for each joint that glowing triangles hang on.
-pub fn Body.glows(b: Body) -> Vec<Glow> {
+pub fn Body.glows(b: Body) -> Vec<Glow> { b.glows_by_material().0 }
+
+/// Keep the light each material gives a joint, so changing a tint never needs another walk over the triangles.
+pub fn Body.glows_by_material(b: Body) -> (Vec<Glow>, Vec<Vec<(u64, [f32; 3])>>) {
     let m = b.model
+    let parts: Vec<Vec<(u64, [f32; 3])>> = []
+    for _ in m.nodes { parts.push([]) }
     // a joint may have any scale of its own, so sizes are taken where the body stands at rest
     let rest = Figure.new(b).places
     // for each node: light and middle (in the joint's axes), both times the area, and the area; and all corners, for the reach
@@ -201,7 +217,15 @@ pub fn Body.glows(b: Body) -> Vec<Glow> {
                 let area: f32 = w[1].minus(w[0]).cross(w[2].minus(w[0])).length() * 0.5
                 if !(area > 0.0 && area < 1.0e20) { continue }
                 let (light, middle, all) = sums[node]
-                for q in 0..3u64 { light[q] += e[q] * area * share }
+                let n = parts[node].len()
+                if n == 0 || parts[node][n - 1].0 != k { parts[node].push((k, [0.0, 0.0, 0.0])) }
+                let last = parts[node].len() - 1
+                let given = parts[node][last].1
+                for q in 0..3u64 {
+                    light[q] += e[q] * area * share
+                    given[q] += e[q] * area * share
+                }
+                parts[node][last] = (k, given)
                 sums[node] = (light, middle.plus(c[0].plus(c[1]).plus(c[2]).times(area / 3.0)), all + area)
                 for p in w { spots.push((node, p)) }
             }
@@ -218,7 +242,9 @@ pub fn Body.glows(b: Body) -> Vec<Glow> {
     }
     out.sort_by { (p: Glow, q: Glow) -> std.Ordering => if p.strong() > q.strong() { .Less } else if p.strong() < q.strong() { .Greater } else if p.joint.node < q.joint.node { .Less } else if p.joint.node > q.joint.node { .Greater } else { .Equal } }
     out.truncate(std.num.min(out.len(), MOST_GLOWS))
-    out
+    let kept: Vec<Vec<(u64, [f32; 3])>> = []
+    for g in out { kept.push(parts[g.joint.node].clone()) }
+    (out, kept)
 }
 priv fn Glow.strong(g: Glow) -> f32 { (g.light[0] + g.light[1] + g.light[2]) * g.area }
 priv fn weight(skin: [u8], vertex: u64, k: u64) -> u32 { let at = vertex * model.SKIN_BYTES + 4 + k * 2 ; skin[at].to_u32() | (skin[at + 1].to_u32() << 8) }

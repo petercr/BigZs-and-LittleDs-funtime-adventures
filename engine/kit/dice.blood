@@ -12,3 +12,32 @@ pub fn dice(seed: u64, name: str) -> std.rand.Rng {
     for i in 0..name.len() { h = (h ^ name.byte(i).to_u64()) * 0x100000001b3 }
     std.rand.seeded(std.rand.splitmix_mix(seed ^ h))
 }
+
+/// The number of an entry, by chance: one with weight 30 comes three times as often as one with weight 10.
+/// `but`: not this one, if there is another. None: no entry has a weight above 0.
+/// One `dice.below(total)` when an entry comes, and none for None.
+///
+///     let what = kit.pick(mut g.loot, [70, 28, 2])
+///     g.said = kit.pick(mut g.words, [1, 1, 1, 1, 1, 1], g.said)
+pub fn pick(mut dice: std.rand.Rng, weights: [u32], but: Option<u64> = .None) -> Option<u64> {
+    let skip = weights.len()
+    if but is .Some(i) && i < weights.len() { skip = i }
+    let total: u64 = 0
+    let rest: u64 = 0
+    for k in 0..weights.len() {
+        let w = weights[k].to_u64()
+        total += w
+        if k != skip { rest += w }
+    }
+    // skip `but` only when that entry has a weight and another has one too
+    let (sum, avoid) = if rest > 0 && rest < total { (rest, skip) } else { (total, weights.len()) }
+    if sum == 0 { return .None }
+    let draw = dice.below(sum)
+    let sofar: u64 = 0
+    for k in 0..weights.len() {
+        if k == avoid { continue }
+        sofar += weights[k].to_u64()
+        if draw < sofar { return .Some(k) }
+    }
+    .None
+}

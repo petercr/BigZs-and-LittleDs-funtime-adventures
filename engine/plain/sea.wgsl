@@ -76,6 +76,8 @@ fn water_at(s: Spot) -> vec4f {
   // the middle of the picture is one metre ahead, so this counts metres ahead and not along the ray
   let to_water = frame.sea_at.x / min(s.way.y, -0.00001);
   let there = frame.matrix[3].z / max(textureLoad(depth_picture, vec2i(s.at.xy), 0), 0.0000001);
+  if (frame.sea_at.x > 0.0) { return below(s, there); }
+  // surf: beside the water
   // a pixel that shows none stops here, or the chip would work out all of the water below for nothing
   if (s.way.y >= -0.00001 || to_water <= 0.0 || to_water >= there) { return vec4f(0.0, 0.0, 0.0, -1.0); }
   // part: sea shading => return vec4f(frame.sea.rgb, 0.7);
@@ -91,6 +93,7 @@ fn water_at(s: Spot) -> vec4f {
 
   // how much water one looks through, straight down
   let deep = min((there - to_water) * length(s.way) * view.y, 1000.0);
+  // surf: in the shallows
   let clear = max(frame.sea_at.z, 0.05);
   let cover = 1.0 - exp(-deep / clear * 1.6);
 
@@ -136,6 +139,7 @@ fn water_at(s: Spot) -> vec4f {
   // bubbles in clumps, thick at the shore and torn into lace further out
   let foam = saturate(smoothstep(0.62, 0.86, torn + edge * 0.30) * saturate(edge * 2.5) * (1.0 - saturate(pixel * 5.0)) * 0.9 * frame.sea_at.w);
 
+  // surf: breaking
   var c = mix(body, sky, mirrored) + sun.sun_light.rgb * glitter * risen;
   c = mix(c, vec3f(0.85) * day, foam);
   return vec4f(min(in_haze(c, place), vec3f(20000.0)), max(max(cover, mirrored), foam));

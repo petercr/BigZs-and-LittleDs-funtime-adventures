@@ -6,6 +6,7 @@ priv const INSPECT_MAX_THINGS: u64 = 512
 priv const INSPECT_MAX_ACTORS: u64 = 256
 priv const INSPECT_MAX_LAMPS: u64 = 128
 priv const INSPECT_MAX_SOLIDS: u64 = 512
+priv const INSPECT_MAX_RAYS: u64 = 512
 priv const INSPECT_TOP_TRIANGLES: u64 = 10
 
 priv const LIGHT_LAMP: u8 = 0
@@ -119,11 +120,16 @@ priv fn thing_label(shape: kit.Shape, files: [str]) -> (str, Option<u64>, Option
             if idx < files.len() { ("model", .Some(idx), .Some(files[idx].clone()), "model:${files[idx]}") }
             else { ("model", .Some(idx), .None, "model:$idx") }
         }
+        .Part(n, _) => {
+            let idx = n.to_u64()
+            if idx < files.len() { ("part", .Some(idx), .Some(files[idx].clone()), "model:${files[idx]}") }
+            else { ("part", .Some(idx), .None, "model:$idx") }
+        }
     }
 }
 
 /// Serializes the settled frame's camera, flags, things (including held), actors (animated bounds),
-/// ranked lights (with exact shadow slots), optional debug solids, and main-view seen top triangle contributors.
+/// ranked lights (with exact shadow slots), optional debug solids and rays, and main-view seen top triangle contributors.
 fn Painter.build_inspect_json(
     p: Painter,
     picture: kit.Picture,
@@ -321,6 +327,50 @@ fn Painter.build_inspect_json(
         w.field_f64("yaw", safe_f64(s.yaw))
         w.key("bounds") ; write_bounds(mut w, slo, shi)
         w.end_object()
+    }
+    w.end_array()
+
+    // Optional debug rays. A ray without direction or with NaN is left out of the list, but it counts in rayCount.
+    let ray_count = picture.debug_rays.len()
+    let shown: u64 = 0
+    for k in 0..ray_count {
+        let r = picture.debug_rays[k].ray
+        if r.way != (kit.Vec3 {}) && r.way.is_finite() && r.from.is_finite() { shown += 1 }
+    }
+    let emit_rays = std.num.min(shown, INSPECT_MAX_RAYS)
+    w.field_u64("rayCount", ray_count)
+    w.field_bool("raysTruncated", shown > INSPECT_MAX_RAYS)
+    w.key("rays")
+    w.begin_array()
+    let written: u64 = 0
+    for k in 0..ray_count {
+        if written >= emit_rays { break }
+        let d = picture.debug_rays[k]
+        let r = d.ray
+        if r.way == (kit.Vec3 {}) || !r.way.is_finite() || !r.from.is_finite() { continue }
+        let most_ok = d.most > 0.0 && d.most.is_finite()
+        let most_at = if most_ok { r.point(d.most) } else { r.from }
+        let to = most_at
+        let met = false
+        let normal = kit.Vec3 {}
+        let which: u64 = 0
+        if d.hit is .Some(h) {
+            to = h.at
+            met = true
+            normal = h.normal
+            which = h.which
+        }
+        w.begin_object()
+        w.key("from") ; write_vec3(mut w, r.from)
+        w.key("to") ; write_vec3(mut w, to)
+        w.field_bool("met", met)
+        if met {
+            w.key("normal") ; write_vec3(mut w, normal)
+            w.field_u64("which", which)
+            w.key("end") ; write_vec3(mut w, most_at)
+        }
+        w.end_object()
+        written += 1
     }
     w.end_array()
 

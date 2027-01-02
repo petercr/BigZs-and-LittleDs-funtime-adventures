@@ -1,0 +1,106 @@
+/// A value that goes from 0 to 1 in so many whole steps, for keys and the mouse.
+///
+/// For dragging in landscape, use `.mouse(.Point).even()` in `about` and `.Middle`, `.Top` or `.Bottom`.
+///
+///     let by = if i.pressed(RIGHT) { 1 } else if i.pressed(LEFT) { -1 } else { 0 }
+///     let dragged = g.music.drag(i.now, i.holds(CLICK), .Middle, 0.0, 10.0, 50.0, 5.0)
+///     if g.music.move_by(by) || dragged { g.loud = g.music.share() }
+///     p.words.bar(.Middle, 0.0, 10.0, 50.0, 5.0, g.music.share(), kit.rgb(0xFFC928))
+///
+/// Counts in whole steps, so a save and a key never land between two values. True only when the value is another one now.
+namespace kit
+
+/// A value that goes from 0 to 1 in so many whole steps.
+@derive(Copy, Eq, Show)
+pub struct Slider {
+    /// 0 to `steps`. Save this.
+    pub at: u32
+    priv steps: u32
+    priv held: bool = false
+    priv grabbed: bool = false
+}
+
+priv const SLIDER_MOST: u32 = 1000
+
+/// 1 to 1000. 0 is 1, and more than 1000 is 1000.
+priv fn slider_span(n: u32) -> u32 {
+    if n == 0 { 1 } else if n > SLIDER_MOST { SLIDER_MOST } else { n }
+}
+
+priv fn Slider.span(s: Slider) -> u32 { slider_span(s.steps) }
+
+/// `at` as it counts: never above the span.
+priv fn Slider.at_now(s: Slider) -> u32 {
+    let n = s.span()
+    if s.at > n { n } else { s.at }
+}
+
+/// Writes `want`. True when the value that counts is another one now.
+priv fn Slider.put_at(mut s: Slider, want: u32) -> bool {
+    let now = s.at_now()
+    s.at = want
+    want != now
+}
+
+priv fn slider_ok(now: Moves, x: f32, y: f32, wide: f32, high: f32) -> bool {
+    now.point_x.is_finite() && now.point_y.is_finite() && x.is_finite() && y.is_finite() && wide.is_finite() && high.is_finite() && wide > 0.0 && high > 0.0
+}
+
+priv fn slider_corner(c: Corner) -> bool {
+    match c {
+        .Middle => true
+        .Top => true
+        .Bottom => true
+        _ => false
+    }
+}
+
+/// Nearest place along x. Exactly between two, the higher one. Beyond the bar, 0 or the last.
+priv fn slider_from_x(n: u32, x: f32, wide: f32, mx: f32) -> u32 {
+    let t = ((mx - (x - wide * 0.5)) / wide).clamp(0.0, 1.0)
+    let at = (t * n.to_f32() + 0.5).floor().to_u32()
+    if at > n { n } else { at }
+}
+
+/// `steps`: 1 to 1000. 10 gives eleven places: 0, a tenth and so on to 1.
+pub fn slider(steps: u32, at: u32) -> Slider {
+    let n = slider_span(steps)
+    Slider { at: if at > n { n } else { at }, steps: n }
+}
+
+/// 0 to 1, for `p.words.bar` and for the game.
+pub fn Slider.share(s: Slider) -> f32 { s.at_now().to_f32() / s.span().to_f32() }
+
+/// By keys: -1 or 1. True: it is another value now.
+pub fn Slider.move_by(mut s: Slider, steps: i32) -> bool {
+    let n = s.span()
+    let next = s.at_now().to_i64() + steps.to_i64()
+    let want = if next < 0 { 0 } else if next > n.to_i64() { n } else { next.to_u32() }
+    s.put_at(want)
+}
+
+/// By pointer, once a step while the screen is open, with the box of the bar. `held`: the button is down. True: it is another value now.
+pub fn Slider.drag(mut s: Slider, now: Moves, held: bool, corner: Corner, x: f32, y: f32, wide: f32, high: f32) -> bool {
+    if !held {
+        s.held = false
+        s.grabbed = false
+        return false
+    }
+    if !slider_ok(now, x, y, wide, high) || !slider_corner(corner) {
+        s.held = true
+        s.grabbed = false
+        return false
+    }
+    let down = !s.held
+    s.held = true
+    if down {
+        if !over_at(now, corner, x, y, wide, high) {
+            s.grabbed = false
+            return false
+        }
+        s.grabbed = true
+        return s.put_at(slider_from_x(s.span(), x, wide, now.point_x * 50.0))
+    }
+    if !s.grabbed { return false }
+    s.put_at(slider_from_x(s.span(), x, wide, now.point_x * 50.0))
+}

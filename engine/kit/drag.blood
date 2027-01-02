@@ -1,0 +1,57 @@
+namespace kit
+
+/// A body pulled by a line on the ground. Like a walker's, its place is at its feet.
+@derive(Copy, Eq, Show)
+pub struct Drag {
+    pub at: Vec3
+    pub prev_at: Vec3
+    /// Towards the person pulling, on the level.
+    pub way: Vec3 = AHEAD
+    pub tether: f32 = 1.05
+    pub radius: f32 = 0.38
+    pub fall: f32 = 0.0
+}
+
+pub fn drag(at: Vec3, tether: f32, radius: f32) -> Drag {
+    let place = if at.is_finite() { at } else { Vec3 {} }
+    Drag { at: place, prev_at: place, tether, radius }
+}
+
+pub fn Drag.step(mut d: Drag, carrier: Vec3, solids: [Solid]) { d.step_on(carrier, solids, EmptyGround {}) }
+
+pub fn Drag.step_on<G: Ground>(mut d: Drag, carrier: Vec3, solids: [Solid], land: G) {
+    if !d.at.is_finite() { d.at = if d.prev_at.is_finite() { d.prev_at } else { Vec3 {} } }
+    d.prev_at = d.at
+    let delta = if carrier.is_finite() { carrier.minus(d.at).level() } else { Vec3 {} }
+    let tether = if d.tether.is_finite() { long(d.tether) } else { 1.05 }
+    let speed = ((delta.length() - tether) / STEP).clamp(0.0, 12.0)
+    if speed > 0.0 { d.way = delta.unit_or(AHEAD) }
+    if d.way.is_finite() { d.way = d.way.level().unit_or(AHEAD) } else { d.way = AHEAD }
+    let radius = if d.radius.is_finite() { d.radius.clamp(0.001, 1.0e9) } else { 0.38 }
+    if !d.fall.is_finite() { d.fall = 0.0 }
+    let from = d.at.plus(UP.times(radius))
+    let pull = d.way.times(speed)
+    let v = pull.plus(UP.times(d.fall - 20.0 * STEP))
+    let s = slide_on(from, radius, v.times(STEP), v, solids, land)
+
+    // A low stair may catch the ball below its middle. Only take the higher
+    // path if there is room above, a step to land on and a gain along the line.
+    if s.bumped && speed > 0.0 && meet_land(land, from, radius, DOWN, 0.002, solids, .None).is_some() {
+        let rise = 0.3f32
+        let up = from.plus(UP.times(rise))
+        if meet_land(land, from, radius, UP, rise, solids, .None).is_none()
+            && meet_land(land, up, radius, d.way, speed * STEP, solids, .None).is_none() {
+            let over = Slid { middle: up.plus(pull.times(STEP)), ..s }
+            if over.middle.minus(s.middle).dot(d.way) > 0.0001
+                && settle(land, mut over, radius, rise + 0.002, solids).is_some() && over.middle.y > from.y {
+                over.velocity.y = 0.0
+                s = over
+            }
+        }
+    }
+    if s.ground.is_some() { let _ = settle(land, mut s, radius, 0.3, solids) }
+    d.at = s.middle.minus(UP.times(radius))
+    d.fall = s.velocity.y
+}
+
+pub fn Drag.seen_at(d: Drag, between: f32) -> Vec3 { if between.is_finite() { d.prev_at.mix(d.at, between.clamp(0.0, 1.0)) } else { d.at } }

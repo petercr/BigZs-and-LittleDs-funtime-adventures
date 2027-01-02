@@ -5,10 +5,12 @@
 ///     if g.slow.step(i, want) is .Some(sim) {    // in `step`: `.None` while this host tick is skipped
 ///         g.hero.step(wish, sim.pressed(JUMP), sim.holds(JUMP), g.level)
 ///     }
-///     let b = g.slow.between(p.between)          // in `draw`
+///     let b = g.slow.between(p.between)          // in `draw`: for all that steps inside `.Some`
 ///     p.time = g.slow.time(p.between)
 ///
-/// Aim stays with the game: call the camera every host step, and only the world inside `.Some`.
+/// Aim stays with the game: call the camera every host step, and only the world inside `.Some`. What is stepped every host step is drawn with
+/// `p.between`, and so are the camera's pictures. It goes along evenly when it follows the place where the hero is seen, not `hero.at`: see
+/// "Slow motion" in `kit/README.md`.
 /// What is pressed on a skipped tick is pressed on the next one that runs, as with `kit.Impact`.
 namespace kit
 
@@ -20,9 +22,12 @@ pub struct SlowMo {
     pub ramp_steps: u32 = 12
     /// Current scale, 0.05 to 1.0.
     pub scale: f32 = 1.0
+    /// Where between the world's last two steps the last picture before this host step stood.
     priv prev_accum: f32 = 0.0
     priv accum: f32 = 0.0
     priv sim_clock: u64 = 0
+    /// The slowest it went or was to go since full speed: from there the way back takes `ramp_steps`, too.
+    priv low: f32 = 1.0
     /// What was held in the last step the game saw. None before its first.
     priv gave: Option<u32> = .None
     priv pressed: u32 = 0
@@ -44,21 +49,23 @@ pub fn slowmo(rate: f32, ramp_steps: u32) -> SlowMo {
 pub fn SlowMo.step(mut m: SlowMo, i: Input, active: bool) -> Option<Input> {
     let rate = m.rate_of()
     let target = if active { rate } else { 1.0 }
+    let shown = m.between(1.0)
     if !m.scale.is_finite() { m.scale = 1.0 }
     m.scale = m.scale.clamp(0.05, 1.0)
+    m.low = (if m.scale >= 1.0 { 1.0 } else { m.low }).min(rate).min(m.scale)
     if m.ramp_steps == 0 {
         m.scale = target
     } else {
-        let delta = (1.0 - rate) / m.ramp_steps.to_f32()
+        let delta = (1.0 - m.low) / m.ramp_steps.to_f32()
         if m.scale < target {
             m.scale = (m.scale + delta).min(target)
         } else if m.scale > target {
             m.scale = (m.scale - delta).max(target)
         }
     }
-    m.prev_accum = m.accum
     m.accum += m.scale
     if m.accum < 1.0 {
+        m.prev_accum = shown
         if m.gave.is_none() { m.gave = .Some(i.before) }
         m.pressed |= i.now.held & (i.before ^ std.u32.MAX)
         m.look_x += i.now.look_x
@@ -67,6 +74,8 @@ pub fn SlowMo.step(mut m: SlowMo, i: Input, active: bool) -> Option<Input> {
         return .None
     }
     m.accum -= 1.0
+    // the end of the step before is the beginning of this one
+    m.prev_accum = 0.0
     m.sim_clock += 1
     let held = i.now.held | m.pressed
     let before = (m.gave ?? i.before) & (m.pressed ^ std.u32.MAX)
@@ -79,11 +88,15 @@ pub fn SlowMo.step(mut m: SlowMo, i: Input, active: bool) -> Option<Input> {
     .Some(Input { now, before })
 }
 
-/// Sub-step in 0 to 1 for `draw` (`Follow.seen`, `Actor.seen`). Across skipped ticks it climbs toward the next pose.
+/// Where between the world's last two steps the picture stands, 0 to 1, for `draw` (`Actor.seen`). At full speed it is `host_between` itself. In slow
+/// motion it climbs on across the skipped ticks, never goes back, and at an even speed each host step's pictures begin where the last ones ended.
 pub fn SlowMo.between(m: SlowMo, host_between: f32) -> f32 {
     let hb = if host_between.is_finite() { host_between.clamp(0.0, 1.0) } else { 1.0 }
-    let prev_phase = if m.accum < m.prev_accum { 0.0 } else { m.prev_accum }
-    (prev_phase + (m.accum - prev_phase) * hb).clamp(0.0, 1.0)
+    let scale = if m.scale.is_finite() { m.scale.clamp(0.05, 1.0) } else { 1.0 }
+    let from = m.prev_accum
+    // never beyond the newest step, which is all there is to show, and never back
+    let to = (m.accum + scale).clamp(from, 1.0)
+    from + (to - from) * hb
 }
 
 /// World seconds for `Picture.time` (sparks, smoke, waves), counting only the steps that ran.

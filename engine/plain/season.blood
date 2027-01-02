@@ -97,22 +97,19 @@ fn Painter.season_pipelines(mut p: Painter) {
 }
 fn Painter.leaf_pipelines(mut p: Painter) {
     let slots: Vec<render.VertexSlot> = [corner_slot(), thing_slot()]
-    let before = p.seen.is_some()
     let light = "$FRAME_WGSL$WIND_WGSL${sun.WGSL}$AIR_WGSL$STUFF_WGSL$LAID_WGSL"
-    p.shader(LEAF_SHADERS + THING, "$light${leaf_shader(THING_WGSL, !before)}$LEAF_WGSL")
+    p.shader(LEAF_SHADERS + THING, "$light${leaf_shader(THING_WGSL, false)}$LEAF_WGSL")
     p.shader(LEAF_SHADERS + THING_ALONE, "$light${leaf_shader(THING_WGSL, true)}$LEAF_WGSL")
     let pictures = "@group(2) @binding(0) var color_picture: texture_2d<f32>; @group(2) @binding(2) var surface_picture: texture_2d<f32>; @group(2) @binding(4) var pictures: sampler;"
     p.shader(LEAF_SHADERS + SHADE, "$FRAME_WGSL$WIND_WGSL${sun.CAST_WGSL}$pictures$LEAF_WGSL$LEAF_SHADOW_WGSL")
     p.shader(LEAF_SHADERS + LAMP_SHADE, "$FRAME_WGSL$WIND_WGSL$LAMP_CAST_WGSL$pictures$LEAF_WGSL$LEAF_SHADOW_WGSL")
     for pass in [THING, THING_ALONE] {
         // The depth before it knows every hole already. Only what is exactly there is lit, so no leaf behind another costs any light, and no hole in one before.
-        let equal = before && pass == THING
+        let equal = pass == THING
         p.pipeline(LEAVES + pass, render.Pipeline { shader: LEAF_SHADERS + pass, layouts: [FRAME_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(if equal { .Equal } else { .Greater }), depth_write: !equal, cull: 0 })
     }
-    if before {
-        p.shader(LEAF_SHADERS + FORM, "$FRAME_WGSL$WIND_WGSL${lens.NORMAL_WGSL}${leaf_form()}")
-        p.pipeline(LEAVES + FORM, render.Pipeline { shader: LEAF_SHADERS + FORM, layouts: [FRAME_LAYOUT, SURFACE_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(.Greater), cull: 0 })
-    }
+    p.shader(LEAF_SHADERS + FORM, "$FRAME_WGSL$WIND_WGSL${lens.NORMAL_WGSL}${leaf_form()}")
+    p.pipeline(LEAVES + FORM, render.Pipeline { shader: LEAF_SHADERS + FORM, layouts: [FRAME_LAYOUT, SURFACE_LAYOUT], slots: slots.clone(), targets: p.form_targets(), depth: .Some(.Greater), cull: 0 })
     for pass in [SHADE, LAMP_SHADE] {
         p.pipeline(LEAVES + pass, render.Pipeline { shader: LEAF_SHADERS + pass, layouts: [FRAME_LAYOUT, if pass == SHADE { p.light.cast_layout() } else { FRAME_LAYOUT }, SURFACE_LAYOUT], slots: slots.clone(), depth: .Some(.Less), depth_bias: 2, cull: 0 })
     }

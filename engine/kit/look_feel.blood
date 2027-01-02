@@ -1,0 +1,43 @@
+/// How a player wants looking around to feel.
+///
+///     let i = i.felt(g.feel)
+///
+/// Once, at the top of `step`. After that everything in the game sees the same numbers.
+namespace kit
+
+/// How a player wants looking around to feel.
+@derive(Copy, Eq, Show)
+pub struct LookFeel {
+    /// 1 as the game was made, 2 twice as fast. 0.1 to 10.
+    pub across: f32 = 1.0
+    pub up: f32 = 1.0
+    pub flip_across: bool = false
+    pub flip_up: bool = false
+}
+
+priv const LOOK_LEAST: f32 = 0.1
+priv const LOOK_MOST: f32 = 10.0
+
+/// None is 1, so a broken save cannot lock the look. Below 0.1 or above 10 is held to those.
+priv fn look_scale(k: f32) -> f32 {
+    if k.is_nan() { 1.0 } else { k.clamp(LOOK_LEAST, LOOK_MOST) }
+}
+
+priv fn look_of(look: f32, k: f32, flip: bool) -> f32 {
+    let scale = look_scale(k)
+    // 1 leaves the bits as they are, including -0.0.
+    let v = if scale == 1.0 { look } else { look * scale }
+    if flip { -v } else { v }
+}
+
+/// The same input with looking changed. Use it once, at the top of `step`.
+pub fn Input.felt(i: Input, f: LookFeel) -> Input {
+    Input {
+        now: Moves {
+            look_x: look_of(i.now.look_x, f.across, f.flip_across),
+            look_y: look_of(i.now.look_y, f.up, f.flip_up),
+            ..i.now
+        },
+        before: i.before,
+    }
+}

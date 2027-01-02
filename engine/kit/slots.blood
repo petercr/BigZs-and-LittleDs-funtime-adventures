@@ -1,0 +1,164 @@
+/// Places in the world. Keep the old place reserved while the hand moves.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct Slot {
+    pub at: Vec3
+    pub kinds: u32
+    pub width: f32
+    pub open: bool = true
+}
+
+@derive(Copy, Eq, Show)
+pub enum SlotFit { Fits, Missing, Empty, Closed, WrongKind, TooWide, Invalid, Taken, AlreadyPlaced, NoSwap }
+
+@derive(Copy)
+priv struct SlotItem {
+    id: u32
+    kind: u32
+    width: f32
+    home: u64
+}
+
+@derive(Copy)
+priv struct SlotPlace {
+    slot: Slot
+    item: Option<SlotItem> = .None
+}
+
+pub struct Slots { priv places: Vec<SlotPlace> = [] }
+
+pub fn Slots.new() -> Slots { Slots {} }
+pub fn Slots.add(mut s: Slots, slot: Slot) -> u64 {
+    let index = s.places.len()
+    s.places.push(SlotPlace { slot })
+    index
+}
+
+/// A shelf may move or close. Even if it shrinks, keep what was there.
+pub fn Slots.change(mut s: Slots, index: u64, slot: Slot) -> bool {
+    if index >= s.places.len() { return false }
+    s.places[index].slot = slot
+    true
+}
+
+pub fn Slots.get(s: Slots, index: u64) -> Option<u32> {
+    if index < s.places.len() {
+        if s.places[index].item is .Some(item) { return .Some(item.id) }
+    }
+    .None
+}
+
+/// Free the place when a thing leaves the game, even if the place has closed.
+pub fn Slots.take(mut s: Slots, index: u64) -> Option<u32> {
+    let id = s.get(index)
+    if id.is_some() { s.places[index].item = .None }
+    id
+}
+
+priv fn Slot.takes(slot: Slot, item: SlotItem) -> SlotFit {
+    if !slot.open { return .Closed }
+    if !slot.at.is_finite() || !slot.width.is_finite() || slot.width <= 0.0 ||
+        !item.width.is_finite() || item.width <= 0.0 || item.kind == 0 { return .Invalid }
+    if (slot.kinds & item.kind) == 0 { return .WrongKind }
+    if item.width > slot.width { return .TooWide }
+    .Fits
+}
+
+/// Give a thing its first place. The number of this place stays its home.
+pub fn Slots.stock(mut s: Slots, index: u64, id: u32, kind: u32, width: f32) -> SlotFit {
+    if index >= s.places.len() { return .Missing }
+    if s.places[index].item.is_some() { return .Taken }
+    let item = SlotItem { id, kind, width, home: index }
+    let fit = s.places[index].slot.takes(item)
+    if fit != .Fits { return fit }
+    for place in s.places {
+        if place.item is .Some(other) { if other.id == id { return .AlreadyPlaced } }
+    }
+    s.places[index].item = .Some(item)
+    .Fits
+}
+
+pub fn Slots.fits(s: Slots, from: u64, to: u64) -> SlotFit {
+    if from >= s.places.len() || to >= s.places.len() { return .Missing }
+    let a = s.places[from]
+    let b = s.places[to]
+    let .Some(item) = a.item else { return .Empty }
+    if !a.slot.open { return .Closed }
+    let fit = b.slot.takes(item)
+    if fit != .Fits { return fit }
+    if b.item is .Some(other) {
+        if a.slot.takes(other) != .Fits { return .NoSwap }
+    }
+    .Fits
+}
+
+/// Check both ways again at release. Nothing moves on a refusal.
+pub fn Slots.put(mut s: Slots, from: u64, to: u64) -> SlotFit {
+    let fit = s.fits(from, to)
+    if fit == .Fits && from != to {
+        let here = s.places[from].item
+        let there = s.places[to].item
+        s.places[from].item = there
+        s.places[to].item = here
+    }
+    fit
+}
+
+/// Going home never displaces another thing.
+pub fn Slots.home(mut s: Slots, from: u64) -> SlotFit {
+    if from >= s.places.len() { return .Missing }
+    let .Some(item) = s.places[from].item else { return .Empty }
+    if from != item.home && s.places[item.home].item.is_some() { return .Taken }
+    s.put(from, item.home)
+}
+
+/// One number per place. Zero means empty, so even thing 0 has a number.
+pub fn Slots.save(s: Slots, name: str, mut out: Save) {
+    let ids: Vec<i64> = []
+    for place in s.places {
+        if place.item is .Some(item) { ids.push(item.id.to_i64() + 1) } else { ids.push(0) }
+    }
+    out.counts(name, ids)
+}
+
+/// Stock the original things first. Only their places come from the save.
+pub fn Slots.load(mut s: Slots, name: str, saved: Saved) -> bool {
+    let n = s.places.len()
+    let .Some(ids) = saved.counts(name, n, 0, std.u32.MAX.to_i64() + 1) else { return false }
+    if ids.len() != n { return false }
+    let stock = Map.new<u32, u64>()
+    for i in 0..n {
+        if s.places[i].item is .Some(item) { stock.insert(item.id, i) }
+    }
+    let next: Vec<Option<SlotItem>> = []
+    for number in ids {
+        if number == 0 { next.push(.None) ; continue }
+        let id = (number - 1).to_u32()
+        let .Some(from) = stock.get_cloned(id) else { return false }
+        let _ = stock.remove(id)
+        next.push(s.places[from].item)
+    }
+    for i in 0..n { s.places[i].item = next[i] }
+    true
+}
+
+/// Closest to the middle of the picture, in pixels. Earlier places win ties.
+pub fn Slots.nearest(s: Slots, from: u64, eye: Camera, wide: u32, high: u32, radius: f32 = 34.0, walls: [Solid] = []) -> Option<u64> {
+    if wide == 0 || high == 0 || !radius.is_finite() || radius <= 0.0 || from >= s.places.len() { return .None }
+    let (w, h) = (wide.to_f32(), high.to_f32())
+    let distance = radius * radius
+    let best: Option<u64> = .None
+    for i in 0..s.places.len() {
+        if s.fits(from, i) != .Fits { continue }
+        let .Some((x, y)) = eye.shows(s.places[i].slot.at, w / h) else { continue }
+        if x.abs() > 1.0 || y.abs() > 1.0 { continue }
+        let (dx, dy) = (x * w * 0.5, y * h * 0.5)
+        let d = dx * dx + dy * dy
+        if d < distance && can_see(eye.at, s.places[i].slot.at, walls) {
+            distance = d
+            best = .Some(i)
+        }
+    }
+    best
+}

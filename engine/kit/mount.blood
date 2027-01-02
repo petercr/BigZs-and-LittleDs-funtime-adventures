@@ -1,0 +1,200 @@
+/// A gun on its stand, or the upper body of a walking machine: it aims within an arc, turns only so fast and kicks.
+///
+///     gun: kit.mount(kit.vec3(0.0, 1.4, 0.0), 0.0, kit.degrees(55.0), -0.35, 0.55)
+///     // every step, also while nobody is at it (`0.0, 0.0`):
+///     g.gun.step(i.now.look_x, i.now.look_y)
+///     if g.wait > 0 { g.wait -= 1 }
+///     if i.holds(FIRE) && g.wait == 0 {
+///         let shot = g.gun.aim_ray(0.9)
+///         g.gun.kick(0.025, 0.008)
+///         g.wait = 6                                          // ten shots a second
+///     }
+///     // in `draw`:
+///     p.camera = g.gun.seen_camera(kit.vec3(0.0, 0.3, 0.6), 60.0, p.between)
+///     p.add(kit.Thing { shape: .Model(0), at: g.gun.seen_at(p.between), turn: g.gun.seen_turn(p.between) })
+///
+/// On legs or wheels it has no arc (`yaw_limit: 0.0`) and goes along: `g.body.follow_base(hips, legs_yaw)`, then `step`.
+/// It stays level when what carries it leans. An enemy's gun takes `step_to(hero)` in place of `step`.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct Mount {
+    /// The point it turns about.
+    pub at: Vec3
+    pub prev_at: Vec3
+    /// Where the middle of its arc is, radians.
+    pub base_yaw: f32 = 0.0
+    pub prev_base_yaw: f32 = 0.0
+    /// The aim, measured from there: positive is left. `world_yaw` is the two together.
+    pub yaw: f32 = 0.0
+    pub prev_yaw: f32 = 0.0
+    /// Positive is up.
+    pub tilt: f32 = 0.0
+    pub prev_tilt: f32 = 0.0
+    /// So far to each side. 0: all the way round.
+    pub yaw_limit: f32 = 1.0
+    /// Never nearer to straight up or down than 4 degrees.
+    pub min_tilt: f32 = -0.45
+    pub max_tilt: f32 = 0.65
+    /// At most so fast, radians a second. 0: at once.
+    pub turn_rate: f32 = 4.0
+    /// How far the shots have thrown it off: up, and to the left.
+    pub recoil_tilt: f32 = 0.0
+    pub recoil_yaw: f32 = 0.0
+    /// How fast that goes back: at 10 most of it in a fifth of a second. 0: it stays.
+    pub recoil_return: f32 = 10.0
+    priv prev_recoil_tilt: f32 = 0.0
+    priv prev_recoil_yaw: f32 = 0.0
+    /// What the hand has turned and the gun hasn't yet.
+    priv rest_yaw: f32 = 0.0
+    priv rest_tilt: f32 = 0.0
+    /// What carries it has moved it in this step.
+    priv carried: bool = false
+}
+
+/// Further up or down the yaw would mean nothing, and the picture would turn over.
+priv const STEEPEST: f32 = 1.5
+/// All shots together throw it off by no more than this, each way.
+priv const KICKED_MOST: f32 = 0.5
+/// For so many steps a slow gun goes on after the hand. A hand that is quicker for longer loses the rest.
+priv const COMES_AFTER: f32 = 15.0
+/// A kick that is smaller than this is over.
+priv const KICK_OVER: f32 = 0.0001
+
+/// Looks along `base_yaw`, and turns by up to `yaw_limit` to each side (0: all the way round). All angles are radians.
+pub fn mount(at: Vec3, base_yaw: f32, yaw_limit: f32, min_tilt: f32, max_tilt: f32) -> Mount {
+    let yaw = turn_between(0.0, road_number(base_yaw))
+    let m = Mount { at, prev_at: at, base_yaw: yaw, prev_base_yaw: yaw, yaw_limit, min_tilt, max_tilt }
+    let (low, high) = m.tilts()
+    m.tilt = (0.0f32).clamp(low, high)
+    m.prev_tilt = m.tilt
+    m
+}
+
+priv fn Mount.tilts(m: Mount) -> (f32, f32) {
+    let (a, b) = (road_number(m.min_tilt), road_number(m.max_tilt))
+    (a.min(b).clamp(-STEEPEST, STEEPEST), a.max(b).clamp(-STEEPEST, STEEPEST))
+}
+/// How far it turns to each side, if it has an arc at all.
+priv fn Mount.arc(m: Mount) -> Option<f32> {
+    if m.yaw_limit > 0.0 && m.yaw_limit < std.f32.PI { .Some(m.yaw_limit) } else { .None }
+}
+
+/// What carries it is here now and points there: once every step, before `step`. The aim goes along with it.
+/// To put it elsewhere without a flight, call it twice.
+pub fn Mount.follow_base(mut m: Mount, at: Vec3, base_yaw: f32) {
+    m.prev_at = m.at
+    m.prev_base_yaw = m.base_yaw
+    m.carried = true
+    if at.is_finite() { m.at = at }
+    if base_yaw.is_finite() { m.base_yaw = turn_between(0.0, base_yaw) }
+}
+
+/// One step. `look_x`, `look_y`: radians the hand turned in it, right and up, as for `FirstPerson`.
+pub fn Mount.step(mut m: Mount, look_x: f32, look_y: f32) {
+    m.rest_yaw -= road_number(look_x)
+    m.rest_tilt += road_number(look_y)
+    m.turn()
+}
+
+/// One step towards a point, for a gun that aims by itself. Says whether it points there; then it can shoot. A kick
+/// doesn't count.
+pub fn Mount.step_to(mut m: Mount, point: Vec3) -> bool {
+    let way = point.minus(m.at)
+    let far = way.length()
+    if !far.is_finite() || far < 0.001 {
+        m.rest_yaw = 0.0
+        m.rest_tilt = 0.0
+        m.turn()
+        return false
+    }
+    let level = way.level().length()
+    // straight above or below there is no yaw to turn to, and beside that it would swing about
+    let yaw = if level < far * 0.07 { m.yaw } else { turn_between(m.base_yaw, yaw_of(way)) }
+    let tilt = std.f32.atan2(way.y, level)
+    // within an arc the short way round may lead through its back
+    m.rest_yaw = if m.arc().is_some() { yaw - m.yaw } else { turn_between(m.yaw, yaw) }
+    m.rest_tilt = tilt - m.tilt
+    m.turn()
+    turn_between(m.yaw, yaw).abs() < 0.01 && (m.tilt - tilt).abs() < 0.01
+}
+
+/// From one angle to another by `most` at most, and then exactly there.
+priv fn nearer(from: f32, to: f32, most: f32) -> f32 {
+    if (to - from).abs() <= most { to } else if to > from { from + most } else { from - most }
+}
+
+priv fn Mount.turn(mut m: Mount) {
+    let yaw = turn_between(0.0, road_number(m.yaw))
+    let tilt = road_number(m.tilt)
+    m.prev_yaw = yaw
+    m.prev_tilt = tilt
+    // once nothing carries it any more, or the game has put it elsewhere, it doesn't tremble between two places
+    if !m.carried {
+        m.prev_at = m.at
+        m.prev_base_yaw = m.base_yaw
+    }
+    m.carried = false
+    let most = if m.turn_rate > 0.0 { m.turn_rate * STEP } else { std.f32.INFINITY }
+    let after = most * COMES_AFTER
+    // What goes beyond the end is lost at once, or the way back would begin late.
+    let to_yaw = yaw + road_number(m.rest_yaw).clamp(-after, after)
+    if m.arc() is .Some(limit) { to_yaw = to_yaw.clamp(-limit, limit) }
+    let (low, high) = m.tilts()
+    let to_tilt = (tilt + road_number(m.rest_tilt).clamp(-after, after)).clamp(low, high)
+    m.yaw = nearer(yaw, to_yaw, most)
+    m.tilt = nearer(tilt, to_tilt, most)
+    m.rest_yaw = to_yaw - m.yaw
+    m.rest_tilt = to_tilt - m.tilt
+    if m.arc().is_none() { m.yaw = turn_between(0.0, m.yaw) }
+
+    m.recoil_yaw = kicked(m.recoil_yaw)
+    m.recoil_tilt = kicked(m.recoil_tilt)
+    m.prev_recoil_yaw = m.recoil_yaw
+    m.prev_recoil_tilt = m.recoil_tilt
+    if m.recoil_return > 0.0 {
+        let left = (-m.recoil_return * STEP).exp()
+        m.recoil_yaw = if m.recoil_yaw.abs() * left < KICK_OVER { 0.0 } else { m.recoil_yaw * left }
+        m.recoil_tilt = if m.recoil_tilt.abs() * left < KICK_OVER { 0.0 } else { m.recoil_tilt * left }
+    }
+}
+
+priv fn kicked(x: f32) -> f32 { road_number(x).clamp(-KICKED_MOST, KICKED_MOST) }
+
+/// A shot throws it off by so many radians, up and to the left (below 0 to the right). It comes back by itself.
+/// Ask for the `aim_ray` first.
+pub fn Mount.kick(mut m: Mount, up: f32, side: f32) {
+    m.recoil_tilt = kicked(m.recoil_tilt + road_number(up))
+    m.recoil_yaw = kicked(m.recoil_yaw + road_number(side))
+}
+
+/// The yaw it aims along in the world, without the kick.
+pub fn Mount.world_yaw(m: Mount) -> f32 { turn_between(0.0, m.base_yaw + m.yaw) }
+
+/// Where it points, kick and all, between the step before (0) and this one (1).
+priv fn Mount.points(m: Mount, between: f32) -> (f32, f32) {
+    let k = road_number(between).clamp(0.0, 1.0)
+    let (from, to) = (m.prev_base_yaw + m.prev_yaw + m.prev_recoil_yaw, m.base_yaw + m.yaw + m.recoil_yaw)
+    let (low, high) = (m.prev_tilt + m.prev_recoil_tilt, m.tilt + m.recoil_tilt)
+    (from + turn_between(from, to) * k, (low + (high - low) * k).clamp(-STEEPEST, STEEPEST))
+}
+
+/// Where a shot goes now. It begins `muzzle_forward` metres in front of the point it turns about.
+pub fn Mount.aim_ray(m: Mount, muzzle_forward: f32) -> Ray {
+    let (yaw, tilt) = m.points(1.0)
+    let way = way_of(yaw, tilt)
+    ray(m.at.plus(way.times(road_number(muzzle_forward))), way)
+}
+
+pub fn Mount.seen_at(m: Mount, between: f32) -> Vec3 { m.prev_at.mix(m.at, road_number(between).clamp(0.0, 1.0)) }
+/// How the gun is turned, for the picture. Its stand or its legs turn only by `base_yaw`.
+pub fn Mount.seen_turn(m: Mount, between: f32) -> Turn {
+    let (yaw, tilt) = m.points(between)
+    turn_about(RIGHT, tilt).then(turn_about(UP, yaw))
+}
+/// The view of whoever is at the gun. `eye_offset`: metres right, up and back from the point it turns about, and it turns
+/// along with the gun. `lens` in degrees.
+pub fn Mount.seen_camera(m: Mount, eye_offset: Vec3, lens: f32, between: f32) -> Camera {
+    let (yaw, tilt) = m.points(between)
+    looking(m.seen_at(between).plus(m.seen_turn(between).apply(eye_offset)), way_of(yaw, tilt), degrees(lens))
+}

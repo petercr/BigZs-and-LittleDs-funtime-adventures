@@ -1,0 +1,84 @@
+/// A level plan of squares. Each holds a number that means what the game likes.
+///
+///     floor: kit.tiles(kit.vec3(-8.0, 0.0, -8.0), 16, 16, 1.0)
+///
+///     if i.pressed(USE) && g.floor.cell_at(g.hero.at) is .Some((c, r)) {
+///         let now = if g.floor.get(c, r) == .Some(WALL) { 0u32 } else { WALL }
+///         if g.floor.set(c, r, now) {
+///             let at = g.floor.middle(c, r)
+///             if now == WALL {
+///                 let wall = kit.block(at.plus(kit.vec3(0.0, 1.0, 0.0)), kit.vec3(g.floor.size, 2.0, g.floor.size))
+///                 g.level[g.slot] = wall
+///                 let _ = g.ways.replace_solid(g.slot, wall)
+///             } else {
+///                 let _ = g.ways.remove_solid(g.slot)
+///             }
+///         }
+///     }
+///
+/// When `set` is true, give `Ways.replace_solid` the new wall and draw it. Take the wall away with
+/// `remove_solid` at the same index. Games that don't use it stay as they are.
+namespace kit
+
+/// A level plan of squares. Each holds a number that means what the game likes.
+@derive(Eq, Show)
+pub struct Tiles {
+    /// The corner with the lowest x and the lowest z: far left, seen from +z.
+    pub corner: Vec3
+    /// How long a side of a square is, metres.
+    pub size: f32
+    priv cols: u64
+    priv rows: u64
+    priv cells: Vec<u32>
+}
+
+priv fn tile_side(n: u64) -> u64 { std.num.min(256u64, std.num.max(1u64, n)) }
+
+/// 0, below 0 or no number counts as 1.
+priv fn tile_span(size: f32) -> f32 { if size > 0.0 && size.is_finite() { size } else { 1.0 } }
+
+/// `cols` along x and `rows` along z, 1 to 256 each. All begin with the number `fill`.
+pub fn tiles(corner: Vec3, cols: u64, rows: u64, size: f32, fill: u32 = 0) -> Tiles {
+    let cols = tile_side(cols)
+    let rows = tile_side(rows)
+    Tiles { corner, size: tile_span(size), cols, rows, cells: Vec.filled(cols * rows, fill) }
+}
+
+pub fn Tiles.cols(t: Tiles) -> u64 { t.cols }
+pub fn Tiles.rows(t: Tiles) -> u64 { t.rows }
+
+priv fn Tiles.span(t: Tiles) -> f32 { tile_span(t.size) }
+
+priv fn Tiles.index(t: Tiles, col: u64, row: u64) -> Option<u64> {
+    if col >= t.cols || row >= t.rows { return .None }
+    .Some(row * t.cols + col)
+}
+
+/// Column and row under a place, whatever its height. None beside the plan.
+pub fn Tiles.cell_at(t: Tiles, at: Vec3) -> Option<(u64, u64)> {
+    if at.x.is_nan() || at.y.is_nan() || at.z.is_nan() { return .None }
+    let size = t.span()
+    let u = ((at.x - t.corner.x) / size).floor()
+    let v = ((at.z - t.corner.z) / size).floor()
+    if !(u >= 0.0 && v >= 0.0 && u < t.cols.to_f32() && v < t.rows.to_f32()) { return .None }
+    .Some((u.to_u64(), v.to_u64()))
+}
+
+/// The middle of a square, as high as `corner`.
+pub fn Tiles.middle(t: Tiles, col: u64, row: u64) -> Vec3 {
+    let size = t.span()
+    vec3(t.corner.x + (col.to_f32() + 0.5) * size, t.corner.y, t.corner.z + (row.to_f32() + 0.5) * size)
+}
+
+pub fn Tiles.get(t: Tiles, col: u64, row: u64) -> Option<u32> {
+    let .Some(i) = t.index(col, row) else { return .None }
+    .Some(t.cells[i])
+}
+
+/// True: it is another number now. False: it was that already, or there is no such square.
+pub fn Tiles.set(mut t: Tiles, col: u64, row: u64, number: u32) -> bool {
+    let .Some(i) = t.index(col, row) else { return false }
+    if t.cells[i] == number { return false }
+    t.cells[i] = number
+    true
+}

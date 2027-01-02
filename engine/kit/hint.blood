@@ -1,0 +1,44 @@
+/// When to show a hint for what the player rests on.
+///
+///     hint: kit.hint()
+///     let _ = g.hint.step(g.shop_row_under(i.now))
+///     if i.pressed(BACK) { g.hint.hide() }
+///     if g.hint.shown() is .Some(k) { p.words.text(.Bottom, 0.0, 6.0, 3.5, WHITE, GOODS[k].about) }
+///
+/// Draw the words away from the thing, not over it. What it says stays with the game.
+namespace kit
+
+/// When to show a hint for what the player rests on.
+@derive(Copy, Eq, Show)
+pub struct Hint {
+    /// Steps to rest on it first.
+    pub delay: u32 = 30
+    priv over: Option<u64> = .None
+    priv rests: u32 = 0
+    priv gone: bool = false
+}
+
+pub fn hint() -> Hint { Hint {} }
+
+/// Once a step, with the number of what is under the pointer or chosen by keys. Gives the number whose hint is to be shown.
+pub fn Hint.step(mut h: Hint, over: Option<u64>) -> Option<u64> {
+    if h.over != over {
+        h.over = over
+        h.rests = 0
+        h.gone = false
+    }
+    if over is .Some(_) && h.delay > 0 && h.rests < h.delay {
+        h.rests += 1
+    }
+    h.shown()
+}
+
+/// Away with it, until the player goes to something else and comes back.
+pub fn Hint.hide(mut h: Hint) { h.gone = true }
+
+/// What the last `step` gave, for `draw`.
+pub fn Hint.shown(h: Hint) -> Option<u64> {
+    if h.gone { return .None }
+    let .Some(k) = h.over else { return .None }
+    if h.delay == 0 || h.rests >= h.delay { .Some(k) } else { .None }
+}

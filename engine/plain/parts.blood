@@ -1,0 +1,88 @@
+/// The parts of a file from `orc crack`: its nodes `bit.0`, `bit.1` .. are pieces, and `crack.0` .. the dark lines between them. Each is a thing of its
+/// own, `.Part(model, number)`, pieces first and then lines, and all lie in one buffer: each is only another stretch of the same triangles.
+namespace plain
+
+@derive(Copy, Eq)
+enum PartRole { Whole, Bit(u64), Crack(u64) }
+priv const MOST_PARTS: u64 = 4096
+
+/// What the name of a node says of it. A number that is none, or too large, is an ordinary node's name.
+fn role_of(name: str) -> PartRole {
+    for (word, crack) in [("bit.", false), ("crack.", true)] {
+        if !name.starts_with(word) || name.len() == word.len() || name.len() > word.len() + 4 { continue }
+        let (n, good) = (0u64, true)
+        for i in word.len()..name.len() { let c = name.byte(i) ; if c < 48 || c > 57 { good = false } else { n = n * 10 + (c - 48).to_u64() } }
+        if good && n < MOST_PARTS { return if crack { .Crack(n) } else { .Bit(n) } }
+    }
+    .Whole
+}
+/// How many pieces a file has, and how many lines. (0, 0): it is an ordinary one.
+fn parts_in(m: model.Model) -> (u64, u64) {
+    let (bits, cracks) = (0u64, 0u64)
+    for n in m.nodes { match role_of(n.name) { .Bit(k) => { bits = std.num.max(bits, k + 1) }, .Crack(k) => { cracks = std.num.max(cracks, k + 1) }, .Whole => {} } }
+    (bits, if bits == 0 { 0 } else { cracks })
+}
+
+/// A model of a game that has `breaks`. An ordinary file comes as ever; of one from `orc crack` the whole thing is the model, and its pieces come beside it.
+/// Only `Stage.file` calls this, and only behind `G.breaks()`: so a game in which nothing breaks has none of this file.
+fn Painter.model_in_parts(mut p: Painter, n: u64, m: model.Model) {
+    let (bits, cracks) = parts_in(m)
+    if bits == 0 { p.model(n, m) ; return }
+    let whole = m.clone()
+    for k in 0..whole.nodes.len() { if role_of(whole.nodes[k].name) != .Whole { whole.nodes[k].mesh = .None } }
+    p.model(n, whole)
+    // the pieces have the same pictures as the whole: those that `model` has just asked for, in the order in which it did
+    let sets: Vec<Option<u64>> = Vec.filled(m.materials.len(), Option<u64>.None)
+    let list = pieces(whole)
+    for k in 0..list.len() { if list[k].material is .Some(i) { sets[i] = p.sets_of[p.models[n][k].to_u64()] } }
+    while p.parts.len() <= n { p.parts.push([]) }
+    p.parts[n] = p.parts_of(m, bits, cracks, sets)
+}
+/// A mesh that is a stretch of another one's triangles. `corners`: its own, for the box round it.
+priv fn Painter.stretch(mut p: Painter, home: u32, first: u32, many: u32, corners: [u8]) -> u32 {
+    let n = p.counts.len().to_u32()
+    p.enters(home, first, many, corners)
+    n
+}
+/// Puts all parts of a model on the card. `sets`: which pictures a material has.
+priv fn Painter.parts_of(mut p: Painter, m: model.Model, bits: u64, cracks: u64, sets: [Option<u64>]) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = [[] for _ in 0..bits + cracks]
+    let (corners, indices, many) = (std.bytes.Bytes.new(), Vec.new<u32>(), 0u32)
+    // which part, its first index and how many, its first corner and how many, what it is made of
+    let list: Vec<(u64, u32, u32, u64, u64, Option<u64>, bool, bool)> = []
+    for k in 0..m.nodes.len() {
+        let part = match role_of(m.nodes[k].name) { .Bit(n) => n, .Crack(n) => bits + n, .Whole => { continue } }
+        for piece in pieces_of(m, [i == k for i in 0..m.nodes.len()]) {
+            let from = indices.len().to_u32()
+            for i in piece.indices { indices.push(i + many) }
+            let at = corners.len()
+            corners.push_bytes(piece.corners.view_of())
+            list.push((part, from, piece.indices.len().to_u32(), at, corners.len(), piece.material, piece.glass, piece.both))
+            many += piece.count
+        }
+    }
+    let home = p.mesh(corners.view_of(), indices)
+    for (part, from, count, at, to, material, glass, both) in list {
+        let n = p.stretch(home, from, count, corners.view_of()[at..to])
+        p.glassy[n.to_u64()] = glass
+        p.both[n.to_u64()] = both
+        if material is .Some(i) { p.sets_of[n.to_u64()] = sets[i] }
+        // what harm does to it goes by its stuff, as with the whole thing
+        if !p.harm_room.names.is_empty() { p.stuffs[n.to_u64()] = p.harm_room.names[match material { .Some(i) => i + 1, .None => 0 }] }
+        out[part].push(n)
+    }
+    out
+}
+
+/// A thing is drawn in pieces, and its model has none: the number in `w.kind(.., .File(n))` names another file. Else one would see nothing where it stood.
+fn Painter.misses_pieces(mut p: Painter, things: [kit.Thing], files: [str]) {
+    for t in things {
+        let .Part(n, _) = t.shape else { continue }
+        let n = n.to_u64()
+        // not here yet is no mistake
+        if n >= p.models.len() || p.models[n].is_empty() || (n < p.parts.len() && !p.parts[n].is_empty()) { continue }
+        let name = if n < files.len() { "assets/${files[n]}" } else { "model number $n" }
+        p.says("A thing broke that is drawn with $name, and that file has no pieces. The number in w.kind(.., .File($n)) counts the models of `about` from 0: give the one of its _bits.glb, or run orc crack.")
+        return
+    }
+}

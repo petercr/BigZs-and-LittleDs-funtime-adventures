@@ -1,0 +1,62 @@
+/// Far side of the focal plane. Keep both half-size pictures for the next look.
+namespace plain
+
+priv const FOCUS_SHADER: u32 = 290
+priv const FOCUS_PASS: u32 = 291
+priv const FOCUS_ON: u32 = 292
+priv const FAR: u32 = 293
+priv const FAR_VIEW: u32 = 294
+priv const FAR_TOP: u32 = 295
+priv const FAR_GROUP: u32 = 296
+priv const SOFT: u32 = 297
+priv const SOFT_GROUP: u32 = 298
+
+/// Only this shader and those with heat in them read the extra row. Other games keep the same frame and shaders.
+fn Painter.prepare_with_focus(mut p: Painter, own: [kit.Mesh]) {
+    p.has_last_row()
+    p.prepare(own)
+    let code = "$FRAME_WGSL$FOCUS_WGSL"
+    p.out.shader(FOCUS_SHADER, if p.heat_changes.is_empty() { with_last_row(code) } else { p.warmed(code) })
+    let pipeline = render.Pipeline { shader: FOCUS_SHADER, layouts: [FRAME_LAYOUT, ONE_LAYOUT, DEPTH_LAYOUT], targets: [.Rgba16Float], cull: 0 }
+    p.out.pipeline(FOCUS_PASS, pipeline)
+    pipeline.blend = 1
+    p.out.pipeline(FOCUS_ON, pipeline)
+}
+
+priv fn Painter.fit_focus(mut p: Painter, size: (u32, u32), levels: u32) {
+    if p.focus_size == size { return }
+    if p.focus_size.0 != 0 {
+        for id in [FAR_TOP, FAR_GROUP, SOFT_GROUP, FAR_VIEW, FAR, SOFT] { p.out.free(id) }
+    }
+    p.focus_size = size
+    let use = render.SAMPLED | render.TARGET
+    p.out.texture(FAR, size.0, size.1, 1, levels, .Rgba16Float, use)
+    p.out.texture(SOFT, size.0, size.1, 1, 1, .Rgba16Float, use)
+    p.out.view(FAR_VIEW, FAR, 0, 0)
+    for (group, image) in [(FAR_TOP, FAR_VIEW), (FAR_GROUP, FAR), (SOFT_GROUP, SOFT)] {
+        p.out.group(group, ONE_LAYOUT, [(.Texture, image), (.Sampler, SMOOTH)])
+    }
+}
+
+/// The first instance selects the work in focus.wgsl. Only the last pass blends.
+priv fn Painter.focus_pass(mut p: Painter, stage: u32, group: u32, target: u32, mip: u32) {
+    let clear: Option<[f32; 4]> = if stage == 3 { .None } else { .Some([0.0, 0.0, 0.0, 0.0]) }
+    p.out.pass(2, [render.ColorTarget { texture: target, mip, clear }], .None)
+    p.out.use_pipeline(if stage == 3 { FOCUS_ON } else { FOCUS_PASS })
+    p.out.use_group(0, FRAME_GROUP)
+    p.out.use_group(1, group)
+    p.out.use_group(2, DEPTH_GROUP)
+    p.out.draw(3, 1, 0, stage)
+    p.out.end_pass()
+}
+
+fn Painter.focus_room(mut p: Painter) {
+    let size = ((p.inner.0 + 1) / 2, (p.inner.1 + 1) / 2)
+    // At smaller sizes the spiral never reads the second level.
+    let levels = if size.1 > 368 { 2u32 } else { 1 }
+    p.fit_focus(size, levels)
+    p.focus_pass(0, LIGHT_GROUP, FAR, 0)
+    if levels > 1 { p.focus_pass(1, FAR_TOP, FAR, 1) }
+    p.focus_pass(2, FAR_GROUP, SOFT, 0)
+    p.focus_pass(3, SOFT_GROUP, LIGHT, 0)
+}

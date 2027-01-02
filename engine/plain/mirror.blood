@@ -22,7 +22,7 @@ priv const FRAME_WET_AT: u32 = 1040
 struct Mirror { wide: u32 = 0, high: u32 = 0 }
 
 fn Painter.prepare_mirror(mut p: Painter) {
-    p.out.buffer(MIRROR_FRAME, FRAME_BYTES, render.UNIFORM)
+    p.out.buffer(MIRROR_FRAME, p.frame_bytes, render.UNIFORM)
     p.out.group(MIRROR_FRAME_GROUP, FRAME_LAYOUT, [(.Uniform, MIRROR_FRAME)])
 }
 /// The picture that shows in the floor. White where there is none: then nothing reads it.
@@ -67,10 +67,10 @@ fn mirrored(m: [f32; 16], floor: f32) -> [f32; 16] {
     for k in 0..4u64 { out[k * 4] = -out[k * 4] }
     out
 }
-/// What shows in the floor. What lies below it is thrown away by thing.wgsl, up to 4 mm above.
-fn mirror_sight(picture: kit.Picture, aspect: f32) -> Sight {
-    let floor = wet_floats(picture, 2.0)[0]
-    let s = sight_of(mirrored(picture.camera.matrix(aspect), floor), picture.camera.at)
+/// What shows in the floor for this eye. What lies below it is thrown away by thing.wgsl, up to 4 mm above.
+fn mirror_sight(picture: kit.Picture, by: kit.Camera, aspect: f32) -> Sight {
+    let floor = wet_floats(picture, 2.0)[0] + picture.camera.at.y - by.at.y
+    let s = sight_of(mirrored(by.matrix(aspect), floor), by.at)
     s.floor = .Some(floor)
     s
 }

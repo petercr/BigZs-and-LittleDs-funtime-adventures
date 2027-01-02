@@ -1,0 +1,48 @@
+/// A number that comes after another one: softly, and without swinging past.
+///
+///     needle: kit.damp(0.0)
+///     g.needle.step(want, 0.3)
+///
+/// A yaw goes the short way round: `d.step(d.value + kit.turn_between(d.value, want), 0.3)`.
+namespace kit
+
+/// A number that comes after another one: softly, and without swinging past.
+@derive(Copy, Eq, Show)
+pub struct Damp {
+    pub value: f32
+    /// How much it changes in a second now.
+    pub speed: f32 = 0.0
+}
+
+pub fn damp(value: f32) -> Damp { Damp { value } }
+
+/// Where `(1 + s) * exp(-s)` is 0.1, so from rest `time` is nine tenths of the way.
+priv const DAMP_W: f32 = 3.8897
+/// `exp(-80)` is already nothing; a shorter `time` snaps, finite, no swinging.
+priv const DAMP_SNAP: f32 = 80.0
+
+/// One step towards `goal`. From rest it has gone nine tenths of the way after `time` seconds. Gives the new value.
+pub fn Damp.step(mut d: Damp, goal: f32, time: f32) -> f32 {
+    if !goal.is_finite() { return d.value }
+    if !time.is_finite() || time <= 0.0 { return d.snap(goal) }
+    let w = DAMP_W / time
+    let h = STEP
+    let wh = w * h
+    if !wh.is_finite() || wh >= DAMP_SNAP { return d.snap(goal) }
+    let x = d.value - goal
+    let v = d.speed
+    let k = (v + w * x) * h
+    let e = (-wh).exp()
+    let next = goal + (x + k) * e
+    let speed = (v - w * k) * e
+    if !next.is_finite() || !speed.is_finite() { return d.snap(goal) }
+    d.value = next
+    d.speed = speed
+    next
+}
+
+priv fn Damp.snap(mut d: Damp, goal: f32) -> f32 {
+    d.value = goal
+    d.speed = 0.0
+    goal
+}

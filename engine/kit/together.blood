@@ -1,0 +1,31 @@
+/// Actions that count only when all of them are held.
+///
+///     let throw = kit.together([BLOCK, STRIKE])
+///     if throw.pressed(i) { g.throw_now() }
+///     else if i.pressed(BLOCK) { g.block() }
+namespace kit
+
+/// Actions that count only when all of them are held.
+@derive(Copy, Eq, Show)
+pub struct Together { priv bits: u32 }
+
+/// Once in `start`: `kit.together([BLOCK, STRIKE])`.
+pub fn together(actions: [u32]) -> Together {
+    for a in actions {
+        if a >= 32 { return Together { bits: 0 } }
+    }
+    Together { bits: holding(actions) }
+}
+
+priv fn Together.all_in(t: Together, held: u32) -> bool {
+    t.bits != 0 && (held & t.bits) == t.bits
+}
+
+/// All of them are held.
+pub fn Together.held(t: Together, i: Input) -> bool { t.all_in(i.now.held) }
+
+/// Only in the step in which the last of them goes down.
+pub fn Together.pressed(t: Together, i: Input) -> bool { t.held(i) && !t.all_in(i.before) }
+
+/// Only in the first step in which not all of them are held any more.
+pub fn Together.let_go(t: Together, i: Input) -> bool { !t.held(i) && t.all_in(i.before) }

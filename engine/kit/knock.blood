@@ -1,0 +1,48 @@
+/// Turn the strongest contact of each body into a sound the game can play.
+namespace kit
+
+@derive(Copy)
+priv struct Knock {
+    who: u32
+    loud: f32
+    age: u32
+}
+
+pub struct Knocks {
+    priv recent: Vec<Knock> = []
+}
+
+pub fn Knocks.new() -> Knocks { Knocks {} }
+
+/// Once before the hits of each step. At 60 steps per second a knock is
+/// inside the last 120 ms through step seven, outside it on step eight.
+pub fn Knocks.step(mut k: Knocks) {
+    let kept: u64 = 0
+    for i in 0..k.recent.len() {
+        let hit = k.recent[i]
+        if hit.age < 7 {
+            k.recent[kept] = Knock { age: hit.age + 1, ..hit }
+            kept += 1
+        }
+    }
+    k.recent.truncate(kept)
+}
+
+/// Speed into the surface in m/s, mass in kg. Give the length of the
+/// material's knock in seconds before the weight changes it.
+pub fn Knocks.hit(mut k: Knocks, who: u32, at: Vec3, speed: f32, kg: f32, seconds: f32 = 0.19) -> Option<How> {
+    if !speed.is_finite() || speed < 0.33 { return .None }
+    if !at.is_finite() || !kg.is_finite() || kg < 0.0 || !seconds.is_finite() || seconds <= 0.0 { return .None }
+    let load = (kg / 1.5).sqrt().min(1.0)
+    let loud = (speed / 4.6).pow(1.25).min(0.6) * (0.35 + 0.65 * load)
+    // Once three have sounded, only a hit louder than all of them can break through.
+    let full = k.recent.len() >= 3
+    for hit in k.recent {
+        if (full || hit.who == who) && loud < hit.loud * 1.3 { return .None }
+    }
+    let trim = if full || k.recent.is_empty() { 1.0f32 } else if k.recent.len() == 1 { 0.8 } else { 0.64 }
+    let long = seconds * (1.0 + load * 0.4)
+    if !long.is_finite() { return .None }
+    k.recent.push(Knock { who, loud, age: 0 })
+    .Some(How { at: .Some(at), loud: loud * trim, pitch: 1.0 - load * 0.42, long })
+}

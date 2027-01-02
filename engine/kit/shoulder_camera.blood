@@ -1,0 +1,155 @@
+/// A camera with weight over somebody's shoulder: it starts a little late, swings out when they stop, breathes as if held
+/// by hand, and a blow kicks it.
+///
+///     eye: kit.ShoulderCamera                                     // in the struct `Play`
+///     let eye = kit.shoulder_camera(hero.at, level)         // in `new`
+///     // every step, after the hero:
+///     g.eye.step(g.hero.at, i.now.look_x, i.now.look_y, g.level)
+///     if landed { g.eye.struck(giant.at, 1.0) }        // where something heavy hits the ground or the hero
+///     // in `draw`:
+///     p.camera = g.eye.seen(p.between, p.calm)
+///
+/// The mouse turns it at once, so aiming stays exact: only its place is heavy. Like `kit.Follow` it comes closer instead of
+/// going through walls. Breath and kicks are only in the picture, and `p.calm` leaves them out.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct ShoulderCamera {
+    /// Radians. The mouse changes both; set them to turn the camera yourself.
+    pub yaw: f32 = 0.0
+    /// Below 0 it looks down.
+    pub tilt: f32 = -0.12
+    pub lowest: f32 = -1.2
+    pub highest: f32 = 0.6
+    /// How far behind, how far above the feet, and how far to the right, metres. Below 0 `side` is the left shoulder.
+    pub away: f32 = 3.6
+    pub above: f32 = 1.55
+    pub side: f32 = 0.6
+    /// Degrees.
+    pub lens: f32 = 50.0
+    /// How much its place weighs: 0 hardly anything, 1 a great deal.
+    pub heavy: f32 = 0.5
+    /// How much it breathes: 0 not at all, as on a stand.
+    pub breath: f32 = 1.0
+    /// What it looks past, above the feet, and how fast that goes.
+    priv aim: Vec3 = Vec3 {}
+    priv goes: Vec3 = Vec3 {}
+    /// Where that would be without any weight, a step ago.
+    priv over: Vec3 = Vec3 {}
+    /// How far it is out to the side and back now.
+    priv beside: f32 = 0.0
+    priv out: f32 = 0.0
+    /// Tilt, yaw and roll of a kick, radians, and how fast they change.
+    priv kick: Vec3 = Vec3 {}
+    priv kicks: Vec3 = Vec3 {}
+    priv kicked: Vec3 = Vec3 {}
+    priv steps: u32 = 0
+    priv before: Camera = Camera { at: Vec3 {} }
+    priv now: Camera = Camera { at: Vec3 {} }
+}
+
+/// So much of whom it follows the spring knows beforehand. The rest is what makes it late.
+priv const FORESEES: f32 = 0.55
+/// Never further from its place than this part of `away`, so that nobody runs out of the picture.
+priv const STRAYS: f32 = 0.3
+/// Whoever is this far off after one step, metres, didn't walk there.
+priv const LEAPS: f32 = 3.0
+/// No more than this at once, however many blows land, radians a second.
+priv const HARDEST: f32 = 1.2
+
+/// Behind somebody whose feet are at `target`, looking ahead (-z). For other values set them (`e.side = -0.6`), then
+/// `jump_to`. Where there is nothing in the way, `solids` is `[]`.
+pub fn shoulder_camera(target: Vec3, solids: [Solid]) -> ShoulderCamera {
+    let e = ShoulderCamera {}
+    e.jump_to(target, solids)
+    e
+}
+/// There at once, without a flight: at the start, or after somebody was put elsewhere.
+pub fn ShoulderCamera.jump_to(mut e: ShoulderCamera, target: Vec3, solids: [Solid]) {
+    e.over = e.above_feet(target, solids)
+    e.aim = e.over
+    e.goes = Vec3 {}
+    e.kick = Vec3 {}
+    e.kicks = Vec3 {}
+    e.kicked = Vec3 {}
+    e.beside = e.room_beside(solids)
+    e.out = e.room_behind(solids)
+    e.now = e.place()
+    e.before = e.now
+}
+/// Something heavy happened at `from`: 0.3 a light blow or a giant's step, 1 a heavy one. The nearer, the harder the kick.
+pub fn ShoulderCamera.struck(mut e: ShoulderCamera, from: Vec3, hard: f32) {
+    if !(hard > 0.0) || !from.is_finite() { return }
+    let far = from.far_from(e.now.at)
+    let much = hard.min(1.5) / (1.0 + 0.012 * far * far)
+    // one time to the left, the next to the right
+    let way: f32 = if e.steps % 2 == 0 { 1.0 } else { -1.0 }
+    let kicks = e.kicks.plus(vec3(0.62, 0.22 * way, -0.34 * way).times(much))
+    e.kicks = kicks.times((HARDEST / kicks.length().max(HARDEST)))
+}
+/// One step. `look_x`, `look_y`: radians the mouse turned in it, right and up.
+pub fn ShoulderCamera.step(mut e: ShoulderCamera, target: Vec3, look_x: f32, look_y: f32, solids: [Solid]) {
+    e.steps += 1
+    e.yaw = turn_between(0.0, e.yaw - look_x)
+    e.tilt = (e.tilt + look_y).clamp(e.lowest, e.highest)
+    let over = e.above_feet(target, solids)
+    if over.far_from(e.over) > LEAPS { e.jump_to(target, solids) ; return }
+    // a spring that swings out once, a little. Up and down it foresees nothing: stairs and jumps stay soft
+    let pull = 13.0 - 8.0 * e.heavy.clamp(0.0, 1.0)
+    let runs = over.minus(e.over).times(FORESEES / STEP)
+    runs.y = 0.0
+    let hurry = over.minus(e.aim).times(pull * pull).plus(runs.minus(e.goes).times(1.6 * pull))
+    e.goes = e.goes.plus(hurry.times(STEP))
+    let free = e.aim.plus(e.goes.times(STEP))
+    let off = free.minus(over)
+    let most = STRAYS * e.away.max(0.1)
+    let aim = moved(over, if off.length() > most { over.plus(off.times(most / off.length())) } else { free }, solids)
+    // held back by a wall or the leash, it goes on only as fast as it came along
+    if aim.far_from(free) > 0.0001 { e.goes = aim.minus(e.aim).times(1.0 / STEP) }
+    e.aim = aim
+    e.over = over
+    // in at once, out again softly
+    let beside = e.room_beside(solids)
+    e.beside = if beside.abs() < e.beside.abs() || beside * e.beside < 0.0 { beside } else { e.beside + (beside - e.beside) * 0.1 }
+    let room = e.room_behind(solids)
+    e.out = if room < e.out { room } else { e.out + (room - e.out) * 0.1 }
+    e.before = e.now
+    e.now = e.place()
+    e.kicked = e.kick
+    e.kicks = e.kicks.plus(e.kick.times(-260.0).minus(e.kicks.times(13.0)).times(STEP))
+    e.kick = e.kick.plus(e.kicks.times(STEP))
+}
+
+/// Straight above the feet. Somebody stands there, so the way up begins at a place with room.
+priv fn ShoulderCamera.above_feet(e: ShoulderCamera, target: Vec3, solids: [Solid]) -> Vec3 {
+    moved(target.plus(UP.times(e.above.min(0.4))), target.plus(UP.times(e.above)), solids)
+}
+priv fn ShoulderCamera.to_the_side(e: ShoulderCamera) -> Vec3 { way_of(e.yaw, 0.0).cross(UP) }
+/// Room for the shoulder, with a finger's breadth left, so that the way back doesn't brush the wall.
+priv fn ShoulderCamera.room_beside(e: ShoulderCamera, solids: [Solid]) -> f32 {
+    let goal = e.aim.plus(e.to_the_side().times(e.side))
+    let far = moved(e.aim, goal, solids).far_from(e.aim)
+    let room = if far < e.side.abs() - 0.001 { (far - 0.03).max(0.0) } else { e.side.abs() }
+    if e.side < 0.0 { -room } else { room }
+}
+/// From the head back to the eye in one straight line: what is free on it can't hide whom it follows.
+priv fn ShoulderCamera.behind(e: ShoulderCamera) -> Vec3 { e.to_the_side().times(e.beside).minus(way_of(e.yaw, e.tilt).times(e.away.max(0.1))) }
+priv fn ShoulderCamera.room_behind(e: ShoulderCamera, solids: [Solid]) -> f32 { moved(e.aim, e.aim.plus(e.behind()), solids).far_from(e.aim) }
+priv fn ShoulderCamera.place(e: ShoulderCamera) -> Camera {
+    looking(e.aim.plus(e.behind().unit_or(AHEAD).times(e.out)), way_of(e.yaw, e.tilt), degrees(e.lens))
+}
+
+/// For the picture, `calm` is `p.calm`. In `step`, `seen(1.0, true)` is where it really looks, as for a shot at the middle of the picture.
+pub fn ShoulderCamera.seen(e: ShoulderCamera, between: f32, calm: bool) -> Camera {
+    let k = between.clamp(0.0, 1.0)
+    let c = e.before.mix(e.now, k)
+    if calm { return c }
+    let t = (e.steps.to_f32() + k) * STEP
+    let sways = vec3(0.0042 * (t * 1.13).sin() + 0.0022 * (t * 2.71 + 0.7).sin(), 0.0050 * (t * 0.83 + 2.0).sin() + 0.0021 * (t * 2.27).sin(),
+        0.0038 * (t * 0.61 + 1.0).sin()).times(e.breath)
+    let by = e.kicked.mix(e.kick, k).plus(sways)
+    let turn = turn_about(c.right(), by.x).then(turn_about(UP, by.y))
+    let ahead = turn.apply(c.ahead).unit_or(c.ahead)
+    let right = ahead.cross(turn_about(ahead, by.z).apply(turn.apply(c.up))).unit_or(c.right())
+    Camera { ahead, up: right.cross(ahead), ..c }
+}

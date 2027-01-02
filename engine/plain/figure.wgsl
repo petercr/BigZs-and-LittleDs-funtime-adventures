@@ -14,7 +14,21 @@
   let r = figure_rows(figure, joints, weights);
   let c = figure_corner(shape, vertex, corner, normal);
   let place = figure_place(r, c.place);
-  let look = figure_looks[number];
+  let index = number & 0x7fffffffu;
+  var look = figure_looks[index];
+  var cloak = 0u;
+  if (index != number) {
+    let extra = figure_looks[index + 1u];
+    if (extra.x < 0.999) { cloak = u32(round(extra.x * 65535.0)) << 10u; }
+    for (var i = 0u; i < u32(extra.y); i++) {
+      let first = index + 2u + i * 2u;
+      let span = figure_looks[first];
+      if (vertex >= u32(span.x) && vertex < u32(span.y)) {
+        look = vec4f(look.rgb * figure_looks[first + 1u].rgb, look.a);
+        break;
+      }
+    }
+  }
   let a = vec3f(r.a.x, r.b.x, r.c.x);
   let b = vec3f(r.a.y, r.b.y, r.c.y);
   let d = vec3f(r.a.z, r.b.z, r.c.z);
@@ -32,7 +46,7 @@
   // in metres, and by the corner as it was made: so the pattern of a cloth goes along with an arm
   out.within = corner * long;
   out.half_size = long * 0.5;
-  out.kind = vec4u(SKIN, select(0u, u32(max(-uv.x - 1.0, 0.0)), uv.y < -0.5), 0u, 0u);
+  out.kind = vec4u(SKIN, select(0u, u32(max(-uv.x - 1.0, 0.0)), uv.y < -0.5), 0u, cloak);
   out.side_x = a / long.x;
   out.side_y = b / long.y;
   out.side_z = d / long.z;

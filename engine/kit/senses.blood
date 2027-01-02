@@ -62,9 +62,11 @@ pub fn Senses.me(mut s: Senses, at: Vec3, yaw: f32) {
 pub fn Senses.thing(mut s: Senses, move thing: Sensed) {
     let name = thing.name.clone()
     if name.is_empty() || name.contains("\n") { s.refuse("a thing has no name, or one with a line end") ; return }
-    if !(thing.at.is_finite() && thing.high.is_finite() && thing.wide.is_finite()) { s.refuse("the place or height of \"$name\" is infinite or none at all (NaN)") ; return }
-    for c in thing.cans { if c.verb.is_empty() || c.verb.contains(" ") || !c.reach.is_finite() { s.refuse("what one can do with \"$name\" needs one word and a reach") ; return } }
-    for t in s.things { if t.name == name { s.refuse("two things are called \"$name\", and nobody could tell which is meant") ; return } }
+    // the text may be read by somebody who plays: a secret isn't named in it
+    let who = if thing.secret { "a secret thing".clone() } else { "\"$name\"" }
+    if !(thing.at.is_finite() && thing.high.is_finite() && thing.wide.is_finite()) { s.refuse("the place or height of $who is infinite or none at all (NaN)") ; return }
+    for c in thing.cans { if c.verb.is_empty() || c.verb.contains(" ") || !c.reach.is_finite() { s.refuse("what one can do with $who needs one word and a reach") ; return } }
+    for t in s.things { if t.name == name { s.refuse(if t.secret || thing.secret { "a secret thing has the name of another one" } else { "two things are called \"$name\", and nobody could tell which is meant" }) ; return } }
     s.things.push(thing)
 }
 /// The game's whole list, with what its `Focus` knows of it: what is in reach, and which one is meant. Before its first `look` it knows nothing, and

@@ -2,11 +2,12 @@
 namespace kit
 
 struct Grip {
+    other: Option<u64> = .None
     root: str, tip: str = "", on: Option<str> = .None, pole: Option<Vec3> = .None
     was: Vec3 = Vec3 {}, now: Vec3 = Vec3 {}, to: Vec3 = Vec3 {}
     was_much: f32 = 0.0, much: f32 = 0.0, goes: bool = false
 }
-pub struct SeenReach { pub root: str, pub tip: str, pub on: Option<str>, pub pole: Option<Vec3>, pub to: Vec3, pub much: f32 }
+pub struct SeenReach { pub other: Option<u64> = .None, pub root: str, pub tip: str, pub on: Option<str>, pub pole: Option<Vec3>, pub to: Vec3, pub much: f32 }
 @derive(Copy)
 pub struct Slope { pub place: Vec3, pub up: Vec3 }
 
@@ -16,20 +17,34 @@ priv fn Actor.grip(mut a: Actor, root: str) -> u64 {
     if k == a.grips.len() { a.grips.push(Grip { root: root.clone() }) }
     k
 }
-priv fn Actor.take_hold(mut a: Actor, root: str, tip: str, on: Option<str>, to: Vec3) {
+priv fn Actor.take_hold(mut a: Actor, root: str, tip: str, other: Option<u64>, on: Option<str>, to: Vec3) {
     let k = a.grip(root)
     note(mut a.joints, tip)
-    if on is .Some(name) { note(mut a.joints, name) }
-    if a.grips[k].on != on || a.grips[k].tip != tip { a.grips[k].now = to }
+    if other.is_none() { if on is .Some(name) { note(mut a.joints, name) } }
+    if a.grips[k].other != other || a.grips[k].on != on || a.grips[k].tip != tip { a.grips[k].now = to }
+    a.grips[k].other = other
     a.grips[k].tip = tip.clone()
     a.grips[k].on = on.clone()
     a.grips[k].to = to
     a.grips[k].goes = false
 }
 /// Bring a hand to a place in the world. The joint between root and tip bends.
-pub fn Actor.reach(mut a: Actor, root: str, tip: str, place: Vec3) { a.take_hold(root, tip, .None, place) }
+pub fn Actor.reach(mut a: Actor, root: str, tip: str, place: Vec3) { a.take_hold(root, tip, .None, .None, place) }
 /// Bring it to an offset in metres on another joint, as for a thing held there.
-pub fn Actor.reach_on(mut a: Actor, root: str, tip: str, joint: str, offset: Vec3) { a.take_hold(root, tip, .Some(joint.clone()), offset) }
+pub fn Actor.reach_on(mut a: Actor, root: str, tip: str, joint: str, offset: Vec3) { a.take_hold(root, tip, .None, .Some(joint.clone()), offset) }
+/// Hold a joint on the actor with this reach_id. Both go into the same picture.
+/// The offset is in the joint's axes, as in Picture.held.
+pub fn Actor.reach_to(mut a: Actor, root: str, tip: str, other: u64, joint: str, offset: Vec3) {
+    a.take_hold(root, tip, .Some(other), .Some(joint.clone()), offset)
+}
+/// For the painter: partner, joint, root of the arm and whether it is letting go.
+pub fn Actor.reach_targets(a: Actor) -> Vec<(u64, str, str, bool)> {
+    let out: Vec<(u64, str, str, bool)> = []
+    for grip in a.grips {
+        if grip.other is .Some(id) { if grip.on is .Some(joint) { out.push((id, joint.clone(), grip.root.clone(), grip.goes)) } }
+    }
+    out
+}
 /// Where the elbow should point, in the actor's axes. Zero leaves it to the clip.
 pub fn Actor.bend(mut a: Actor, root: str, way: Vec3) {
     let k = a.grip(root)
@@ -80,3 +95,34 @@ pub fn Actor.slope(mut a: Actor, place: Vec3, up: Vec3) {
     if !place.is_finite() || !up.is_finite() || !(up.y > 0.0001) || a.slopes.len() >= 4 { a.bad_ground = true ; return }
     a.slopes.push(Slope { place, up })
 }
+
+/// Two actors in one frame. Keep the place and direction where they met even as they move.
+@derive(Copy, Eq, Show)
+pub struct Pair {
+    priv at: Vec3
+    priv yaw: f32
+    priv contact: u32
+    priv release: u32
+    priv now: u32 = 0
+    priv hit: bool = false
+}
+
+pub fn pair(at: Vec3, way: Vec3, contact: u32, release: u32) -> Pair {
+    let start = if contact == 0 { 1u32 } else { contact }
+    Pair {
+        at: if at.is_finite() { at } else { Vec3 {} }
+        yaw: if way.is_finite() { yaw_of(way) } else { 0.0 }
+        contact: start, release: if release < start { start } else { release }
+    }
+}
+pub fn Pair.place(b: Pair, local: Vec3) -> Vec3 { b.at.plus(local.turned(b.yaw)) }
+/// A pause carries no second hit, even at the step of contact.
+pub fn Pair.step(mut b: Pair, paused: bool) {
+    b.hit = false
+    if paused || b.now >= b.release { return }
+    b.now += 1
+    b.hit = b.now == b.contact
+}
+pub fn Pair.hits(b: Pair) -> bool { b.hit }
+pub fn Pair.holding(b: Pair) -> bool { b.now >= b.contact && b.now < b.release }
+pub fn Pair.let_go(mut b: Pair) { b.now = b.release ; b.hit = false }

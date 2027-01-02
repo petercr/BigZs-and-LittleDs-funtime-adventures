@@ -1,0 +1,44 @@
+/// How old things look, so that a room or a house isn't clean plastic. One line in `draw` for everything in the picture:
+///
+///     p.wear = .Some(kit.worn(0.6))
+///
+/// or for one thing, whatever the picture says: `kit.Thing { .., stuff: .Brick, wear: .Some(kit.worn(0.9)) }`, or `p.worn(0.9)` behind it.
+/// `kit.worn(0.0)` on a thing keeps it new in an old room.
+///
+/// Wear follows the shape: edges and corners that stand free are knocked off, dirt lies where two things meet, water runs down below
+/// ledges and window sills, damp climbs from the foot of a wall. Each stuff ages in its own way. It is only a picture: shadows and collisions stay as
+/// they are, no rule of a game knows of it, and nothing has to be loaded.
+namespace kit
+
+/// Where the years come from. 0 is nothing of it and 1 is much.
+@derive(Copy, Eq, Show)
+pub struct Wear {
+    /// 0 new, 0.3 used, 0.6 old, 1 a ruin.
+    pub age: f32 = 0.5
+    /// Water from above: streaks below ledges and tops, moss on what looks up. Less of it inside.
+    pub rain: f32 = 0.6
+    /// Hands and feet: paths on floors and steps, dark and rubbed places where one takes hold.
+    pub touch: f32 = 0.5
+    /// Water from below: tide marks, salt and green at the foot of what stands on the ground.
+    pub damp: f32 = 0.5
+    /// Knocks: edges and corners broken off, chips.
+    pub knocks: f32 = 0.6
+}
+/// So old, with a little of everything.
+pub fn worn(age: f32) -> Wear { Wear { age } }
+
+pub fn Wear.is_finite(w: Wear) -> bool { w.age.is_finite() && w.rain.is_finite() && w.touch.is_finite() && w.damp.is_finite() && w.knocks.is_finite() }
+
+/// The last thing is so old: `p.solid(wall, kit.rgb(0x9C5A44)) ; p.of(.Brick) ; p.worn(0.7)`.
+pub fn Picture.worn(mut p: Picture, age: f32) {
+    if p.things.is_empty() { return }
+    let last = p.things.len() - 1
+    let first = if p.things[last].capsule_end && last >= 2 { last - 2 } else { last }
+    for i in first..=last { p.things[i].wear = .Some(worn(age)) }
+}
+/// Whether anything in it is drawn by what draws old things: `wear` of its own or of a thing, or .Plaster.
+pub fn Picture.has_wear(p: Picture) -> bool {
+    if p.wear.is_some() { return true }
+    for t in p.things { if t.wear.is_some() || t.stuff == .Plaster { return true } }
+    false
+}

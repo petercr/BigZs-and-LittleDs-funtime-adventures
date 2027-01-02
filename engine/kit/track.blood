@@ -1,0 +1,61 @@
+/// A value along a few points in time. `Cues` is for things that happen. `Ease.span` is one way from here to there.
+///
+///     lamp: kit.track([
+///         kit.TrackKey { at: 0, value: 0.2 },
+///         kit.TrackKey { at: 60, value: 1.0, ease: .Linear },
+///         kit.TrackKey { at: 180, value: 0.0 },
+///     ])
+///     let glow = g.lamp.at(g.steps.to_f32() + p.between)
+namespace kit
+
+/// A point on the way: in step `at` the value is `value`. `ease` shapes the way from here to the next point.
+@derive(Copy, Eq, Show)
+pub struct TrackKey {
+    pub at: u32
+    pub value: f32
+    pub ease: Ease = Ease.Smooth
+}
+
+@derive(Eq, Show)
+pub struct Track { priv keys: Vec<TrackKey> }
+
+/// By step, each step once: the later point in the list counts, as `kit.Shot` does with its keys.
+priv fn track_sort_keys(keys: [TrackKey]) -> Vec<TrackKey> {
+    let sorted: Vec<TrackKey> = []
+    for i in 0..keys.len() {
+        let again = false
+        for j in (i + 1)..keys.len() { if keys[j].at == keys[i].at { again = true } }
+        if !again { sorted.push(keys[i]) }
+    }
+    sorted.sort_by { (a: TrackKey, b: TrackKey) -> std.Ordering => a.at.cmp(b.at) }
+    sorted
+}
+
+pub fn track(keys: [TrackKey]) -> Track { Track { keys: track_sort_keys(keys) } }
+
+/// The step of the last point.
+pub fn Track.long(t: Track) -> u32 {
+    if t.keys.is_empty() { 0 } else { t.keys[t.keys.len() - 1].at }
+}
+
+/// The value at this step. It may lie between two: `t.at(g.steps.to_f32() + p.between)`.
+pub fn Track.at(t: Track, step: f32) -> f32 {
+    if t.keys.is_empty() { return 0.0 }
+    let first = t.keys[0]
+    if step.is_nan() || step < 0.0 { return first.value }
+    if t.keys.len() == 1 { return first.value }
+    let last = t.keys[t.keys.len() - 1]
+    if step >= last.at.to_f32() { return last.value }
+    if step <= first.at.to_f32() { return first.value }
+    for i in 0..(t.keys.len() - 1) {
+        let a = t.keys[i]
+        let b = t.keys[i + 1]
+        let from = a.at.to_f32()
+        let to = b.at.to_f32()
+        if step == from { return a.value }
+        if step < to {
+            return a.value + (b.value - a.value) * a.ease.span(from, to, step)
+        }
+    }
+    last.value
+}

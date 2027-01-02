@@ -261,6 +261,44 @@ pub fn Words.wrap(w: Words, size: f32, max_wide: f32, text: str) -> Vec<str> {
     lines
 }
 
+/// The text itself if it is at most `max_wide` wide, otherwise its beginning with `end` behind it.
+///
+///     p.words.text(.Middle, 0.0, 0.0, 4.0, kit.rgb(0xFFFFFF), p.words.fit(4.0, 40.0, g.name))
+pub fn Words.fit(w: Words, size: f32, max_wide: f32, text: str, end: str = "...") -> str {
+    if text.is_empty() || !(size > 0.0 && size.is_finite() && max_wide > 0.0 && max_wide.is_finite()) { return "" }
+    if w.measure_or_guess(size, text) <= max_wide { return text.clone() }
+    if w.measure_or_guess(size, end) > max_wide { return "" }
+    let clean = text.replace("\r\n", "\n")
+    let prefix: str = ""
+    let last_letter: str = ""
+    let last_space: str = ""
+    let saw_space = false
+    for c in clean.chars() {
+        let ch: u32 = if c < 32 || c == 0x2028u32 || c == 0x2029u32 { 32u32 } else { c }
+        let next = prefix.clone()
+        std.text.push_scalar(mut next, ch)
+        let both = next.clone()
+        both.push(end)
+        // A whole word can fit even when the space after it cannot.
+        if ch == 32u32 {
+            last_space = last_letter.clone()
+            saw_space = true
+        }
+        if w.measure_or_guess(size, both) > max_wide { break }
+        prefix = next
+        if ch != 32u32 { last_letter = prefix.clone() }
+    }
+    if last_letter.is_empty() { return end.clone() }
+    // a space cut that leaves less than half of the longest fit is worse than letters: "A Ceremonialsword" must not become "A..."
+    let out = if saw_space && w.measure_or_guess(size, last_space) >= w.measure_or_guess(size, last_letter) * 0.5 {
+        last_space.clone()
+    } else {
+        last_letter.clone()
+    }
+    out.push(end)
+    out
+}
+
 /// Draw one page and return the number of lines on all pages together.
 pub fn Words.paragraph(mut w: Words, corner: Corner, x: f32, y: f32, max_wide: f32, size: f32, color: Color, text: str, first_line: u64 = 0, max_lines: u64 = 100) -> u64 {
     if !(x.is_finite() && y.is_finite() && size.is_finite() && max_wide.is_finite()) { w.odd = true ; return 0 }

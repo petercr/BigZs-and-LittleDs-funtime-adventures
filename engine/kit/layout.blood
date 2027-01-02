@@ -1,0 +1,110 @@
+/// Boxes of one size in rows. Drawing, touch and the mouse ask for the same place.
+///
+///     let shop = kit.Layout { corner: .Middle, x: 0.0, y: 0.0, many: 6, cols: 3, wide: 20.0, high: 12.0 }
+///     for k in 0..6u64 {
+///         let .Some(c) = shop.cell(k) else { continue }
+///         p.words.box(c.corner, c.x, c.y, c.wide, c.high, 1.0, kit.rgb(0x303030))
+///     }
+///     if shop.over(i.now) is .Some(n) { .. }
+namespace kit
+
+/// A box on the screen, as `p.words.box` and `kit.over_at` take it.
+@derive(Copy, Eq, Show)
+pub struct Cell { pub corner: Corner, pub x: f32, pub y: f32, pub wide: f32, pub high: f32 }
+
+/// Boxes of one size in rows, the first row on top, each row from left to right.
+@derive(Copy, Eq, Show)
+pub struct Layout {
+    /// The whole group hangs on this corner, `x` and `y` away from it.
+    pub corner: Corner
+    pub x: f32
+    pub y: f32
+    pub many: u64
+    pub cols: u64
+    pub wide: f32
+    pub high: f32
+    pub gap: f32 = 1.0
+}
+
+/// Columns that actually hold something: `cols` 0 counts as 1, and a short row uses `many`.
+priv fn Layout.cols_used(l: Layout) -> u64 {
+    let cols = if l.cols == 0 { 1 } else { l.cols }
+    if l.many == 0 { 0 } else { std.num.min(l.many, cols) }
+}
+
+priv fn Layout.rows_used(l: Layout) -> u64 {
+    let c = l.cols_used()
+    if c == 0 { 0 } else { (l.many - 1) / c + 1 }
+}
+
+/// A negative or non-finite gap counts as 0, so boxes never overlap.
+priv fn Layout.gap_used(l: Layout) -> f32 {
+    if l.gap.is_finite() && l.gap >= 0.0 { l.gap } else { 0.0 }
+}
+
+priv fn Layout.ok_size(l: Layout) -> bool {
+    l.x.is_finite() && l.y.is_finite() && l.wide.is_finite() && l.high.is_finite() && l.wide > 0.0 && l.high > 0.0
+}
+
+/// Number 0 is top left as the player sees it, whichever corner the group hangs on.
+priv fn Layout.along(l: Layout, c: u64, cols: u64) -> f32 {
+    let step = l.wide + l.gap_used()
+    let i = c.to_f32()
+    let n = cols.to_f32()
+    match l.corner {
+        .TopLeft => l.x + i * step
+        .Left => l.x + i * step
+        .BottomLeft => l.x + i * step
+        .TopRight => l.x + (n - 1.0 - i) * step
+        .Right => l.x + (n - 1.0 - i) * step
+        .BottomRight => l.x + (n - 1.0 - i) * step
+        .Top => l.x + (i - (n - 1.0) / 2.0) * step
+        .Middle => l.x + (i - (n - 1.0) / 2.0) * step
+        .Bottom => l.x + (i - (n - 1.0) / 2.0) * step
+    }
+}
+
+priv fn Layout.down(l: Layout, r: u64, rows: u64) -> f32 {
+    let step = l.high + l.gap_used()
+    let i = r.to_f32()
+    let n = rows.to_f32()
+    match l.corner {
+        .TopLeft => l.y + i * step
+        .Top => l.y + i * step
+        .TopRight => l.y + i * step
+        .BottomLeft => l.y + (n - 1.0 - i) * step
+        .Bottom => l.y + (n - 1.0 - i) * step
+        .BottomRight => l.y + (n - 1.0 - i) * step
+        .Left => l.y + (i - (n - 1.0) / 2.0) * step
+        .Middle => l.y + (i - (n - 1.0) / 2.0) * step
+        .Right => l.y + (i - (n - 1.0) / 2.0) * step
+    }
+}
+
+pub fn Layout.cell(l: Layout, index: u64) -> Option<Cell> {
+    if !l.ok_size() || index >= l.many { return .None }
+    let cols = l.cols_used()
+    let rows = l.rows_used()
+    let c = index % cols
+    let r = index / cols
+    .Some(Cell { corner: l.corner, x: l.along(c, cols), y: l.down(r, rows), wide: l.wide, high: l.high })
+}
+
+/// How wide and how high all of it is, to draw a panel behind it.
+pub fn Layout.size(l: Layout) -> (f32, f32) {
+    if l.many == 0 { return (0.0, 0.0) }
+    let cols = l.cols_used()
+    let rows = l.rows_used()
+    let g = l.gap_used()
+    (cols.to_f32() * l.wide + (cols - 1).to_f32() * g, rows.to_f32() * l.high + (rows - 1).to_f32() * g)
+}
+
+/// The box under the pointer. Only for `.Middle`, `.Top` and `.Bottom`, as `kit.over_at`.
+pub fn Layout.over(l: Layout, now: Moves) -> Option<u64> {
+    if !l.ok_size() { return .None }
+    for i in 0..l.many {
+        let .Some(c) = l.cell(i) else { continue }
+        if over_at(now, c.corner, c.x, c.y, c.wide, c.high) { return .Some(i) }
+    }
+    .None
+}

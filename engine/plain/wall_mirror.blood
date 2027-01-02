@@ -1,0 +1,68 @@
+/// A flat mirror turns the eye over its plane and reads that view from right to left.
+namespace plain
+
+priv const WALL_SHADER: u32 = 160
+priv const WALL_PIPELINE: u32 = 161
+priv const WALLS: u32 = 162
+/// Seven numbers for each of the two (VIEW_IDS), so up to 197.
+priv const WALL_TARGETS: u32 = 184
+priv const MAX_WALLS: u64 = 2
+
+/// The cross product for Camera.right reverses X, keeping the winding of triangles.
+fn wall_eye(c: kit.Camera, n: kit.Vec3, distance: f32) -> kit.Camera {
+    kit.Camera { at: c.at.minus(n.times(2.0 * distance)), ahead: c.ahead.minus(n.times(2.0 * n.dot(c.ahead))),
+        up: c.up.minus(n.times(2.0 * n.dot(c.up))), ..c }
+}
+
+fn Painter.prepare_walls(mut p: Painter) {
+    if p.walls_ready { return }
+    p.walls_ready = true
+    p.out.buffer(WALLS, 64 * MAX_WALLS, render.VERTEX)
+    p.out.shader(WALL_SHADER, "$FRAME_WGSL${sun.WGSL}$AIR_WGSL$WALL_MIRROR_WGSL")
+    let quad = render.VertexSlot { stride: 64, per_instance: true, attrs: [(0, 0, .F32x4), (1, 16, .F32x4), (2, 32, .F32x4), (3, 48, .F32x4)] }
+    p.out.pipeline(WALL_PIPELINE, render.Pipeline { shader: WALL_SHADER, layouts: [FRAME_LAYOUT, p.light.layout(), ONE_LAYOUT], slots: [quad], targets: [.Rgba16Float], depth: .Some(.Greater) })
+}
+
+fn Painter.walls(mut p: Painter, picture: kit.Picture, camera: View, aspect: f32, frame: [u8], draws: [Draw], blocks: [Block], bytes: [u8], first: u32, mut more: std.bytes.Bytes) -> (u32, Vec<OtherView>) {
+    if picture.mirrors.is_empty() { return (0, []) }
+    let faces: Vec<Face> = []
+    let eye = picture.camera.at
+    for i in 0..picture.mirrors.len() {
+        let s = picture.mirrors[i]
+        nearest(mut faces, MAX_WALLS, camera, eye, i, s.at, s.turn, s.wide, s.high, s.reach, 0.02)
+    }
+    if faces.is_empty() { return (0, []) }
+    p.prepare_walls()
+    let size = (std.num.max(p.inner.0 / 2, 1), std.num.max(p.inner.1 / 2, 1))
+    let quads = std.bytes.Bytes.with_capacity(64 * MAX_WALLS)
+    let views: Vec<OtherView> = []
+    for f in faces {
+        let s = picture.mirrors[f.index]
+        if p.ease.detail > 0.0 {
+            let n = s.turn.tidy().apply(kit.vec3(0.0, 0.0, 1.0))
+            let distance = -f.at.dot(n)
+            let c = wall_eye(picture.camera, n, distance)
+            let offset = n.times(-2.0 * distance)
+            let edge = (c.lens * 0.5).tan()
+            let m = c.matrix(aspect)
+            for k in 0..4u64 { m[12 + k] -= m[k] * offset.x + m[4 + k] * offset.y + m[8 + k] * offset.z }
+            let id = WALL_TARGETS + views.len().to_u32() * VIEW_IDS
+            views.push(p.other_view(id, size, frame, m, eye, offset.y, c.right().times(edge * aspect), c.up.times(edge), c.ahead,
+                [0.0, 0.0, 3.0, 1.0], [n.x, n.y, n.z, distance], draws, blocks, bytes, first, mut more))
+        }
+        let tint = s.tint.light().times(s.bright.clamp(0.0, 1.0))
+        let _ = put(mut quads, [f.at.x, f.at.y, f.at.z, s.rough.clamp(0.0, 1.0), f.right.x, f.right.y, f.right.z, s.crack_at.0.clamp(0.0, 1.0),
+            f.up.x, f.up.y, f.up.z, s.crack_at.1.clamp(0.0, 1.0), tint.x, tint.y, tint.z, s.crack.clamp(0.0, 1.0)])
+    }
+    p.out.write_buffer(WALLS, 0, quads.view_of())
+    (faces.len().to_u32(), views)
+}
+
+fn Painter.show_walls(mut p: Painter, count: u32) {
+    p.out.use_pipeline(WALL_PIPELINE)
+    p.out.vertices(0, WALLS, 0)
+    for i in 0..count {
+        p.out.use_group(2, if p.ease.detail > 0.0 { WALL_TARGETS + i * VIEW_IDS + 2 } else { AROUND_GROUPS })
+        p.out.draw(6, 1, 0, i)
+    }
+}

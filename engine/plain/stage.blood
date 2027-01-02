@@ -12,11 +12,14 @@ struct Stage<G> {
     drawn_camera: kit.Camera
     drawn_labels: Vec<kit.Label>
     drawn_bars: Vec<kit.WorldBar>
+    drawn_arrows: Vec<kit.ArrowTo>
     /// The files of its models, in their order.
     files: Vec<str>
     /// Its figures: one, or none for a game that names none.
     cast: Vec<Cast>
     order: Order
+    /// Leave out what the game's own camera doesn't see, also while a free one looks. Only for tools.
+    own_eyes: bool = false
 }
 
 /// What is there from the beginning comes with the other files, before the first picture.
@@ -26,9 +29,16 @@ priv fn Stage.scan_first<G: kit.Game>(mut s: Stage<G>) {
     s.has_drawn = false
     s.drawn_labels.clear()
     s.drawn_bars.clear()
+    s.drawn_arrows.clear()
     s.painter.wants_pictured(first.pictured)
+    if G.refracts() && (!first.warps.is_empty() || first.things.any({ t => t.refract > 0.0 })) { s.painter.prepare_glass() }
     if G.monitors() && !first.screens.is_empty() { s.painter.prepare_screens() }
+    if G.wall_mirrors() && !first.mirrors.is_empty() { s.painter.prepare_walls() }
     if G.decals() && !first.decals.is_empty() && !s.painter.decal_room { s.painter.prepare_decals() }
+    if G.pools() { if first.sea is .Some(w) { if w.surf > 0.0 && !s.painter.surf_room { s.painter.prepare_surf() } } }
+    if G.pools() && !first.pools.is_empty() && !s.painter.pool_room { s.painter.prepare_pools() }
+    if G.highlights() && (first.things.any { t => t.highlight.is_some() }) { s.painter.prepare_marks() }
+    if G.highlights() && !G.figures().is_empty() && marked_actors(first) { s.cast[0].prepare_highlights(mut s.painter) }
     if first.pictured { for t in first.things { if look_of(t) == t.stuff.code() { s.painter.needs(t.stuff) } } }
 }
 
@@ -38,9 +48,14 @@ fn open<G: kit.Game>(seed: u64, level: u32) -> Stage<G> {
     let painter = Painter.new(l)
     // shaders take seconds on a first visit: only those of the light that the game opens with
     painter.own_light.first = run.preview(1.0).painted_light
+    if G.cones() { painter.has_cones() }
+    if G.rooms() { painter.room_text = ROOM_WGSL.clone() }
+    if G.pools() { painter.caustics = CAUSTIC_WGSL.clone() ; painter.below = BELOW_WGSL.clone() }
+    if G.soft_shadows() { painter.soft = SOFT_WGSL.clone() }
     if G.harms() { painter.has_harms() }
     if G.filters() { painter.has_filters() }
-    painter.prepare(G.meshes(l))
+    if G.highlights() { painter.has_heat() }
+    if G.depth_of_field() { painter.prepare_with_focus(G.meshes(l)) } else { painter.prepare(G.meshes(l)) }
     let about = G.about()
     painter.reflections_are(about.reflections())
     painter.skies_are(about.skies())
@@ -63,7 +78,7 @@ fn open<G: kit.Game>(seed: u64, level: u32) -> Stage<G> {
         if later.len() == before { painter.says("`.later` in `about` names $f, and it is neither among the models in `about` nor among the `figures`.") }
     }
     let order = order_of(files.len() + figures.len() + painter.reflections.files.len() + painter.skies.files.len(), later)
-    let s = Stage { run, painter, level: l, aspect: 16.0 / 9.0, has_drawn: false, drawn_camera: kit.Camera { at: kit.UP }, drawn_labels: [], drawn_bars: [], files, cast, order }
+    let s = Stage { run, painter, level: l, aspect: 16.0 / 9.0, has_drawn: false, drawn_camera: kit.Camera { at: kit.UP }, drawn_labels: [], drawn_bars: [], drawn_arrows: [], files, cast, order }
     s.scan_first()
     s
 }
@@ -74,10 +89,12 @@ fn Stage.draw<G: kit.Game>(mut s: Stage<G>, width: u32, height: u32, between: f3
     s.order.shows(places)
     // It would have a hole. What came goes to the card all the same, and the page keeps the picture before.
     if !s.order.lacks.is_empty() { return }
+    if G.breaks() { s.painter.misses_pieces(p.things.view_of(), s.files.view_of()) }
     s.has_drawn = true
     s.drawn_camera = p.camera
     s.drawn_labels = p.labels.clone()
     s.drawn_bars = p.bars.clone()
+    s.drawn_arrows = p.arrows.clone()
     // Change groups before the first pass. A texture used by a pass must live until submission.
     let again = s.painter.store.shown(places)
     for n in again { s.order.asked.push(n) }
@@ -86,6 +103,7 @@ fn Stage.draw<G: kit.Game>(mut s: Stage<G>, width: u32, height: u32, between: f3
     let resize = s.painter.fit_pictures()
     for n in resize { s.order.asked.push(n) }
     if height > 0 { p.camera = p.camera.placed(s.aspect) }
+    if s.own_eyes { s.painter.leaves = .By(s.run.own_camera().placed(s.aspect)) }
     if G.figures().is_empty() {
         s.painter.held_from = .None
         let nobody = Nobody {}
@@ -100,14 +118,23 @@ fn Stage.draw<G: kit.Game>(mut s: Stage<G>, width: u32, height: u32, between: f3
 /// File numbers used by a picture, including figures that only lend a joint to something else.
 fn places_in(p: kit.Picture, models: u64, figures: [str], crowds: [(str, str)]) -> Vec<u64> {
     let places: Vec<u64> = []
-    for t in p.things { if t.shape is .Model(m) && m.to_u64() < models { places.push(m.to_u64()) } }
+    for t in p.things {
+        if t.shape is .Model(m) && m.to_u64() < models { places.push(m.to_u64()) }
+        // for a game without `breaks` too: it costs a line, and a file that comes later isn't missed
+        if t.shape is .Part(m, _) && m.to_u64() < models { places.push(m.to_u64()) }
+    }
     for h in p.held { if h.thing.shape is .Model(m) && m.to_u64() < models { places.push(m.to_u64()) } }
     if figures.is_empty() { return places }
     let used: Vec<str> = []
     for a in p.crowds { if a.kind < crowds.len() { used.push(crowds[a.kind].0.clone()) } }
     for a in p.actors { used.push(a.seen(1.0).file.clone()) }
+    for h in p.actors_on {
+        used.push(h.by.seen(1.0).file.clone())
+        used.push(h.carried.seen(1.0).file.clone())
+    }
     for h in p.held { used.push(h.by.seen(1.0).file.clone()) }
     for b in p.borne { used.push(b.by.seen(1.0).file.clone()) }
+    for s in p.signs_on { used.push(s.by.seen(1.0).file.clone()) }
     for s in p.sprites_on { used.push(s.by.seen(1.0).file.clone()) }
     for l in p.lines {
         for e in [l.from.clone(), l.to.clone()] { if e.by is .Some(a) { used.push(a.seen(1.0).file.clone()) } }
@@ -242,7 +269,11 @@ fn Stage.file<G: kit.Game>(mut s: Stage<G>, i: u64, ok: bool, bytes: [u8]) {
     let name = s.files[i].clone()
     if !ok { s.painter.says("The model assets/$name didn't come. Put the file there, or take it out of `about`.") ; return }
     match try model.load(bytes, model.LoadOptions {}) {
-        .Ok(m) => { if too_large(m, "The model assets/$name") is .Some(why) { s.painter.says(why) } else { if G.harms() { s.painter.harm_names(m) } ; s.painter.model(i, m) } }
+        .Ok(m) => {
+            if too_large(m, "The model assets/$name") is .Some(why) { s.painter.says(why) ; return }
+            if G.harms() { s.painter.harm_names(m) }
+            if G.breaks() { s.painter.model_in_parts(i, m) } else { s.painter.model(i, m) }
+        }
         .Err(e) => s.painter.says("The model assets/$name can't be used: ${e.message()}")
     }
 }
@@ -265,6 +296,7 @@ pub fn step<G: kit.Game + std.Storable>(h: u64, now: kit.Moves) {
     s.has_drawn = false
     s.drawn_labels.clear()
     s.drawn_bars.clear()
+    s.drawn_arrows.clear()
     std.hot.box_put(h, move s)
 }
 /// The player wants less motion, or no longer: for the picture alone.
@@ -341,6 +373,7 @@ pub fn words<G: kit.Game + std.Storable>(h: u64, mut out: [u8]) -> u32 {
     if s.has_drawn {
         p.labels = s.drawn_labels.clone()
         p.bars = s.drawn_bars.clone()
+        p.arrows = s.drawn_arrows.clone()
         p.camera = s.drawn_camera
     }
     p.place_world_hud(s.aspect)
@@ -395,11 +428,14 @@ fn Stage.stats_json<G: kit.Game>(s: Stage<G>) -> str {
     for i in 0..s.painter.models.len() {
         let bufs: Vec<u32> = []
         let (instances, triangles) = (0u32, 0u64)
-        for m in s.painter.models[i] {
+        let own = s.painter.models[i].clone()
+        if G.breaks() && i < s.painter.parts.len() { for part in s.painter.parts[i] { for m in part { own.push(m) } } }
+        for m in own {
             let idx = m.to_u64()
             if idx >= s.painter.last_counts.len() || s.painter.last_counts[idx] == 0 { continue }
             let n = s.painter.last_counts[idx]
-            bufs.push(MESHES + m * 2)
+            let buffer = MESHES + s.painter.homes[idx].0 * 2
+            if !bufs.contains(buffer) { bufs.push(buffer) }
             if n > instances { instances = n }
             triangles += (s.painter.counts[idx].to_u64() / 3) * n.to_u64()
         }
@@ -426,6 +462,9 @@ pub fn draw_stats<G: kit.Game + std.Storable>(h: u64, mut out: [u8]) -> u32 {
 }
 /// Opt-in scene inspection for `orc see --inspect` and `--debug` (cli/CONTRACT.md).
 /// mode 1: arm capture for the next `draw`; mode 0: disarm and clear; mode 2: read last captured JSON (read-only).
+/// mode 3: from now on leave out what the game's own camera doesn't see, also while a free one looks; mode 4: leave out nothing; mode 5: as
+/// usual again. These three give 1. mode 6: from now on each picture is finished, whatever is otherwise drawn bit by bit over several (old surfaces);
+/// mode 7: as in play again. These two give 1 in a game that has such.
 pub fn inspect<G: kit.Game + std.Storable>(h: u64, mode: u32, mut out: [u8]) -> u32 {
     let s = std.hot.box_take<Stage<G>>(h)
     let n: u32 = 0
@@ -438,6 +477,20 @@ pub fn inspect<G: kit.Game + std.Storable>(h: u64, mode: u32, mut out: [u8]) -> 
         s.painter.model_files.clear()
     } else if mode == 2 {
         n = give(mut out, std.bytes.of_str(s.painter.inspect_json))
+    } else if mode == 3 {
+        s.own_eyes = true
+        n = 1
+    } else if mode == 4 {
+        s.own_eyes = false
+        s.painter.leaves = .Nothing
+        n = 1
+    } else if mode == 5 {
+        s.own_eyes = false
+        s.painter.leaves = .Usual
+        n = 1
+    } else if kit.Game.wears<G>() && (mode == 6 || mode == 7) {
+        s.painter.stored.finish = mode == 6
+        n = 1
     }
     std.hot.box_put(h, move s)
     n

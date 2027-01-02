@@ -1,0 +1,238 @@
+/// Ropes and sheets in metres. Keep the points of the last step for their speed.
+namespace kit
+
+priv struct Net {
+    pos: Vec<Vec3> = []
+    prev: Vec<Vec3> = []
+    pinned: Vec<bool> = []
+    links: Vec<(u64, u64, f32)> = []
+}
+
+priv fn Net.point(mut n: Net, at: Vec3) {
+    n.pos.push(at)
+    n.prev.push(at)
+    n.pinned.push(false)
+}
+
+priv fn Net.pin(mut n: Net, i: u64, at: Vec3) {
+    if i >= n.pos.len() || !at.is_finite() { return }
+    n.pinned[i] = true
+    n.pos[i] = at
+    n.prev[i] = at
+}
+
+/// Translate both steps so a jump keeps the shape and the motion it already had.
+priv fn Net.carry(mut n: Net, by: Vec3) {
+    if !by.is_finite() { return }
+    for i in 0..n.pos.len() {
+        if !n.pos[i].plus(by).is_finite() || !n.prev[i].plus(by).is_finite() { return }
+    }
+    for i in 0..n.pos.len() {
+        n.pos[i] = n.pos[i].plus(by)
+        n.prev[i] = n.prev[i].plus(by)
+    }
+}
+
+priv fn Net.pull(mut n: Net, a: u64, b: u64, rest: f32) {
+    let span = n.pos[b].minus(n.pos[a])
+    let size = span.length()
+    if !(size > 0.000001 && size.is_finite()) { return }
+    let share = if n.pinned[a] || n.pinned[b] { 1.0f32 } else { 0.5 }
+    let pull = span.times(share * (1.0 - rest / size))
+    if !n.pinned[a] { n.pos[a] = n.pos[a].plus(pull) }
+    if !n.pinned[b] { n.pos[b] = n.pos[b].minus(pull) }
+}
+
+priv fn calm_vector(v: Vec3) -> Vec3 { if v.is_finite() { v } else { Vec3 {} } }
+
+priv fn Net.advance(mut n: Net, wind: Vec3, normals: [Vec3], gravity: f32, damping: f32, passes: u32, solids: [Solid]) {
+    let air = calm_vector(wind)
+    let fall = if gravity.is_finite() { gravity } else { 0.0 }
+    let keep = if damping.is_finite() { damping.clamp(0.5, 1.0) } else { 0.99 }
+    for i in 0..n.pos.len() {
+        if n.pinned[i] { continue }
+        let at = n.pos[i]
+        let flow = if normals.is_empty() { air } else { normals[i].times(air.dot(normals[i])) }
+        let speed = at.minus(n.prev[i]).times(keep)
+        let delta = speed.plus(flow.minus(UP.times(fall)).times(STEP * STEP))
+        n.prev[i] = at
+        n.pos[i] = at.plus(calm_vector(delta).at_most(2.0))
+    }
+    for _ in 0..passes {
+        for k in 0..n.links.len() {
+            let (a, b, rest) = n.links[k]
+            n.pull(a, b, rest)
+        }
+    }
+    for i in 0..n.pos.len() {
+        if n.pinned[i] { continue }
+        // An anchor can cross the room in one step. Limit the pull too, before making contacts.
+        n.pos[i] = n.prev[i].plus(calm_vector(n.pos[i].minus(n.prev[i])).at_most(2.0))
+    }
+    // Check the box once per solid. Only nearby points need the exact surface.
+    let gap = 0.03f32
+    for s in solids {
+        let (lo, hi) = s.bounds()
+        for i in 0..n.pos.len() {
+            let p = n.pos[i]
+            if n.pinned[i] || p.x < lo.x - gap || p.x > hi.x + gap ||
+                p.y < lo.y - gap || p.y > hi.y + gap || p.z < lo.z - gap || p.z > hi.z + gap { continue }
+            if s.push_out(p, gap) is .Some(push) {
+                let at = p.plus(push.way.times(push.deep))
+                if at.is_finite() { n.pos[i] = at }
+            }
+        }
+    }
+}
+
+pub struct Rope {
+    pub gravity: f32 = 18.0
+    pub damping: f32 = 0.992
+    pub iterations: u32 = 8
+    priv net: Net
+}
+
+/// From 2 to 64 links, with the first point pinned.
+pub fn loose_rope(from: Vec3, to: Vec3, links: u32) -> Rope {
+    let count = std.num.min(64u32, std.num.max(2u32, links)).to_u64()
+    let start = calm_vector(from)
+    let gap = calm_vector(to.minus(start)).times(1.0 / count.to_f32())
+    let n = Net {}
+    for i in 0..(count + 1) {
+        n.point(calm_vector(start.plus(gap.times(i.to_f32()))))
+        if i > 0 { n.links.push((i - 1, i, gap.length().max(0.05))) }
+    }
+    n.pin(0, start)
+    Rope { net: n }
+}
+
+pub fn Rope.carry(mut r: Rope, by: Vec3) { r.net.carry(by) }
+pub fn Rope.pin(mut r: Rope, index: u64, at: Vec3) { r.net.pin(index, at) }
+pub fn Rope.unpin(mut r: Rope, index: u64) {
+    if index < r.net.pos.len() { r.net.pinned[index] = false }
+}
+/// Add metres per second to a free point.
+pub fn Rope.impulse(mut r: Rope, index: u64, delta: Vec3) {
+    if index >= r.net.pos.len() || r.net.pinned[index] { return }
+    r.net.prev[index] = r.net.prev[index].minus(calm_vector(delta).times(STEP))
+}
+pub fn Rope.step(mut r: Rope, wind: Vec3, solids: [Solid]) {
+    r.net.advance(wind, [], r.gravity, r.damping, std.num.min(16u32, std.num.max(1u32, r.iterations)), solids)
+}
+pub fn Rope.points(r: Rope) -> [Vec3] from { r } { r.net.pos.view_of() }
+
+/// Along the links, from the first point (0) to the last (1).
+pub fn Rope.sample(r: Rope, t: f32) -> Vec3 {
+    let end = r.net.pos.len() - 1
+    let x = if t.is_finite() { t.clamp(0.0, 1.0) * end.to_f32() } else { 0.0 }
+    let i = x.to_u64()
+    if i >= end { return r.net.pos[end] }
+    r.net.pos[i].mix(r.net.pos[i + 1], x - i.to_f32())
+}
+
+/// At full reach, lose only the speed away from the anchor.
+pub fn tether_constrain(anchor: Vec3, max_len: f32, at: Vec3, vel: Vec3) -> (Vec3, Vec3) {
+    let (place, speed) = (calm_vector(at), calm_vector(vel))
+    let span = place.minus(anchor)
+    let size = span.length()
+    if !size.is_finite() || !max_len.is_finite() || size < max_len { return (place, speed) }
+    if max_len <= 0.0 { return (anchor, Vec3 {}) }
+    let out = span.times(1.0 / size)
+    (anchor.plus(out.times(max_len)), speed.minus(out.times(speed.dot(out).max(0.0))))
+}
+
+pub struct Cloth {
+    pub gravity: f32 = 14.0
+    pub damping: f32 = 0.985
+    pub iterations: u32 = 6
+    priv cols: u64
+    priv rows: u64
+    priv net: Net
+}
+
+priv fn Net.link(mut n: Net, a: u64, b: u64) {
+    let rest = n.pos[a].far_from(n.pos[b])
+    if rest.is_finite() { n.links.push((a, b, rest)) }
+}
+
+/// Two spans from the top left. Keep the grid size fixed for the life of the sheet.
+pub fn cloth(origin: Vec3, right_span: Vec3, down_span: Vec3, cols: u32, rows: u32) -> Cloth {
+    let w = std.num.min(16u32, std.num.max(2u32, cols)).to_u64()
+    let h = std.num.min(16u32, std.num.max(2u32, rows)).to_u64()
+    let dx = calm_vector(right_span).times(1.0 / (w - 1).to_f32())
+    let dy = calm_vector(down_span).times(1.0 / (h - 1).to_f32())
+    let start = calm_vector(origin)
+    let n = Net {}
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x
+            n.point(calm_vector(start.plus(dx.times(x.to_f32())).plus(dy.times(y.to_f32()))))
+            if x > 0 { n.link(i - 1, i) }
+            if y > 0 { n.link(i - w, i) }
+            if x > 0 && y > 0 {
+                n.link(i - w - 1, i)
+                n.link(i - w, i - 1)
+            }
+        }
+    }
+    Cloth { cols: w, rows: h, net: n }
+}
+
+pub fn Cloth.carry(mut c: Cloth, by: Vec3) { c.net.carry(by) }
+pub fn Cloth.pin(mut c: Cloth, col: u32, row: u32, at: Vec3) {
+    if col.to_u64() < c.cols && row.to_u64() < c.rows { c.net.pin(row.to_u64() * c.cols + col.to_u64(), at) }
+}
+pub fn Cloth.unpin(mut c: Cloth, col: u32, row: u32) {
+    if col.to_u64() < c.cols && row.to_u64() < c.rows { c.net.pinned[row.to_u64() * c.cols + col.to_u64()] = false }
+}
+pub fn Cloth.pin_top(mut c: Cloth) {
+    for i in 0..c.cols { let at = c.net.pos[i] ; c.net.pin(i, at) }
+}
+pub fn Cloth.pin_left(mut c: Cloth) {
+    for y in 0..c.rows { let i = y * c.cols ; let at = c.net.pos[i] ; c.net.pin(i, at) }
+}
+
+priv fn Cloth.normals(c: Cloth) -> Vec<Vec3> {
+    let ns = Vec.filled(c.net.pos.len(), Vec3 {})
+    for y in 1..c.rows {
+        for x in 1..c.cols {
+            let i = y * c.cols + x
+            let (a, b, d) = (i - c.cols - 1, i - 1, i - c.cols)
+            let across = c.net.pos[i].minus(c.net.pos[a])
+            let left = c.net.pos[b].minus(c.net.pos[a]).cross(across)
+            let right = across.cross(c.net.pos[d].minus(c.net.pos[a]))
+            ns[b] = ns[b].plus(left)
+            ns[d] = ns[d].plus(right)
+            ns[a] = ns[a].plus(left).plus(right)
+            ns[i] = ns[i].plus(left).plus(right)
+        }
+    }
+    for v in mut ns { v = calm_vector(v).unit_or(UP) }
+    ns
+}
+
+pub fn Cloth.step(mut c: Cloth, wind: Vec3, solids: [Solid]) {
+    let ns = if wind == (Vec3 {}) { [] } else { c.normals() }
+    c.net.advance(wind, ns, c.gravity, c.damping, std.num.min(12u32, std.num.max(1u32, c.iterations)), solids)
+}
+
+/// Both sides, with opposite winding and smooth normals.
+pub fn Cloth.to_mesh(c: Cloth) -> Mesh {
+    let m = Mesh.new()
+    let ns = c.normals()
+    for back in [false, true] {
+        let first = m.corners.len().to_u32()
+        for i in 0..ns.len() {
+            let _ = m.corner(c.net.pos[i], if back { ns[i].times(-1.0) } else { ns[i] })
+        }
+        for y in 1..c.rows {
+            for x in 1..c.cols {
+                let i = first + (y * c.cols + x).to_u32()
+                let (a, b, d) = (i - c.cols.to_u32() - 1, i - 1, i - c.cols.to_u32())
+                if back { m.join(a, i, b) ; m.join(a, d, i) }
+                else { m.join(a, b, i) ; m.join(a, i, d) }
+            }
+        }
+    }
+    m
+}

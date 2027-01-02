@@ -1,0 +1,480 @@
+/// Things that look old (kit/wear.blood). They have a shader of their own, wear.wgsl, which is made when the first of them is in a picture:
+/// a game without any sends the same commands as if there were none of this.
+///
+/// So that dirt lies in the seams and water runs from the sills, the shader has to know what a thing touches. That is worked out here, for
+/// boxes, cylinders and planes, and again only when one of them has changed its place.
+namespace plain
+
+priv const WEAR_LAYOUT: u32 = 6000
+priv const WEAR_GROUP: u32 = 6001
+priv const WEAR_MIRROR_GROUP: u32 = 6002
+priv const WEAR_SHADER: u32 = 6003
+priv const WEAR_FORM: u32 = 6006
+/// Above the number of another camera's frame group: the group of the same camera that has the records beside it.
+priv const WEAR_VIEWS: u32 = 6100
+/// The patterns: seven layers of four, drawn once.
+priv const PATTERNS: u32 = 6004
+priv const PATTERN_SAMPLER: u32 = 6005
+/// Behind these `worn_pass`. WORN_BOTH shows both sides of a sheet, WORN_READ takes a box from the store.
+priv const WORN: u32 = 6010
+priv const WORN_BOTH: u32 = 6013
+priv const WORN_READ: u32 = 6016
+fn worn_pass(pass: u32) -> u32 { if pass == FORM { 2 } else if pass == THING_ALONE { 1 } else { 0 } }
+/// While the patterns are drawn: a shader and a pipeline for each layer, one for the smaller sizes, and what these read.
+/// 0 to 7 shaders, 8 to 15 pipelines, 16 what makes the next smaller size; the first of them comes from the numbers that grow (`Painter.next`).
+priv const MAKING: u32 = 17
+priv const HALVES: u32 = 16
+/// A pattern is drawn in so many strips (wear_make.wgsl).
+priv const STRIPS: u32 = 16
+priv const WEAR_RECORDS: u32 = 6007
+priv const PATTERN_LAYERS: u32 = 7
+/// Closer than this they touch, metres.
+priv const TOUCH: f32 = 0.02
+
+struct Worn {
+    ready: bool = false
+    /// How many numbers the buffer has room for.
+    room: u64 = 0
+    /// What the card has.
+    sent: Vec<f32> = []
+    /// What `touching` was worked out from, and its answer.
+    stood: Vec<Stood> = []
+    lies: Vec<Lies> = []
+    beside: Vec<Beside> = []
+    /// For each thing of the picture for how many pictures more it is drawn as new (`runs`).
+    plain: Vec<u32> = []
+    /// For each thing of the picture its record and one more, 0 for none.
+    records: Vec<u32> = []
+    /// How many of the other cameras (views.blood) have a group for it.
+    target_groups: u64 = 0
+    /// The first number of what draws the patterns.
+    make: u32 = 0
+}
+/// Where something stands: all that decides what it touches. `aged`: new plaster is `worn` too, as only that way draws it.
+@derive(Copy, Eq)
+struct Stood { at: kit.Vec3, half: kit.Vec3, turn: kit.Turn, stuff: kit.Stuff, worn: bool, solid: bool, aged: bool = false }
+/// What a worn thing touches, as boxes along its own sides, and the heights in the world of the ground below it and of the top above it.
+/// `crown`: the top of the whole wall. `first`: the first piece of the wall that it belongs to, and `moved` how far it lies from there: their patterns go on from piece to piece.
+/// `sides`: for each of its six sides what the shader has to know there (`side_lists`).
+struct Found { near: Vec<(kit.Vec3, kit.Vec3)>, sides: Vec<Vec<Beside>> = [], foot: f32, top: f32, crown: f32 = 0.0, first: u64, moved: kit.Vec3 = kit.Vec3 {} }
+
+/// The same as it is kept: lists in lists would put the code that takes them apart into every game, old or not. `from`: where its sides begin in
+/// `Worn.beside`, one after the other, and `many`: how many each has, four bits for each of the six.
+@derive(Copy)
+struct Lies { foot: f32, top: f32, crown: f32, first: u64, moved: kit.Vec3, from: u64, many: u32 }
+fn Worn.keep(mut w: Worn, found: [Found]) {
+    w.lies.clear()
+    w.beside.clear()
+    for f in found {
+        let (from, many) = (w.beside.len(), 0u32)
+        for which in 0..f.sides.len() { many |= f.sides[which].len().to_u32() << (which * 4).to_u32() ; for b in f.sides[which] { w.beside.push(b) } }
+        w.lies.push(Lies { foot: f.foot, top: f.top, crown: f.crown, first: f.first, moved: f.moved, from, many })
+    }
+}
+/// From where to before where in `beside` the things lie that this side of it knows of.
+fn Worn.side(w: Worn, thing: u64, which: u64) -> (u64, u64) {
+    let (l, from) = (w.lies[thing], w.lies[thing].from)
+    for k in 0..which { from += ((l.many >> (k * 4).to_u32()) & 15).to_u64() }
+    (from, from + ((l.many >> (which * 4).to_u32()) & 15).to_u64())
+}
+
+/// A box as one side of a thing sees it: from where to where along the side's two ways, how far it stands out, and whether an edge of the
+/// side goes on in it.
+@derive(Copy)
+struct Beside { from: (f32, f32), to: (f32, f32), stands: f32, joins: bool }
+/// No side knows of more than this: first those in which an edge goes on, then the largest.
+priv const BESIDE: u64 = 7
+
+/// Whether these are drawn old. What grows or lies loose doesn't age: earth, sand, grass, snow, leaves.
+fn ages(stuff: kit.Stuff) -> bool { match stuff { .Sand => false, .Earth => false, .Grass => false, .Snow => false, .Leaves => false, _ => true } }
+/// How old a thing is in this picture, or nothing if it is drawn as ever. Plaster is drawn only here, also when it is new.
+fn wear_of(t: kit.Thing, all: Option<kit.Wear>) -> Option<kit.Wear> {
+    if !ages(t.stuff) || t.glow > 0.0 || t.metal < 0.0 { return .None }
+    let own = if t.wear is .Some(w) { t.wear } else { all }
+    if own is .Some(w) && w.is_finite() && w.age > 0.0 {
+        return .Some(kit.Wear { age: w.age.min(1.0), rain: w.rain.clamp(0.0, 1.0), touch: w.touch.clamp(0.0, 1.0), damp: w.damp.clamp(0.0, 1.0), knocks: w.knocks.clamp(0.0, 1.0) })
+    }
+    if t.stuff == .Plaster { .Some(kit.Wear { age: 0.0, rain: 0.0, touch: 0.0, damp: 0.0, knocks: 0.0 }) } else { .None }
+}
+fn stood_of(t: kit.Thing, worn: bool, room: (kit.Vec3, kit.Vec3)) -> Stood {
+    // a thing with a number that is none isn't drawn, and nobody touches it: the painter says so where it writes the things
+    let good = t.at.is_finite() && t.size.is_finite() && t.turn.x.is_finite() && t.turn.y.is_finite() && t.turn.z.is_finite() && t.turn.w.is_finite()
+    let solid = match t.shape { .Box => true, .Cylinder => true, .Plane => true, _ => false }
+    // and what is neither old nor solid touches nobody: always the same answer, or each step of somebody who walks would have all of it worked out anew
+    if !good || !worn && !solid { return Stood { at: kit.Vec3 {}, half: kit.Vec3 {}, turn: kit.Turn {}, stuff: t.stuff, worn: false, solid: false } }
+    let size = kit.vec3(t.size.x.abs().max(0.0001), t.size.y.abs().max(0.0001), t.size.z.abs().max(0.0001))
+    // a model's middle is where its file has it: the box counts from there to its further side
+    let half = if solid { size.times(0.5) } else { kit.vec3(room.0.x.abs().max(room.1.x.abs()), room.0.y.abs().max(room.1.y.abs()), room.0.z.abs().max(room.1.z.abs())).stretched(size) }
+    if t.shape == .Plane { half.y = 0.0 }
+    Stood { at: t.at, half, turn: t.turn.tidy(), stuff: t.stuff, worn, solid }
+}
+priv fn along(v: kit.Vec3, k: u64) -> f32 { if k == 0 { v.x } else if k == 1 { v.y } else { v.z } }
+/// Half its height in the world.
+priv fn Stood.rises(s: Stood) -> f32 { s.turn.apply(kit.vec3(s.half.x, 0.0, 0.0)).y.abs() + s.turn.apply(kit.vec3(0.0, s.half.y, 0.0)).y.abs() + s.turn.apply(kit.vec3(0.0, 0.0, s.half.z)).y.abs() }
+/// How much room it takes on the ground, as a box along the world's axes.
+priv fn Stood.stands_on(s: Stood) -> f32 {
+    let (x, y, z) = (s.turn.apply(kit.vec3(s.half.x, 0.0, 0.0)), s.turn.apply(kit.vec3(0.0, s.half.y, 0.0)), s.turn.apply(kit.vec3(0.0, 0.0, s.half.z)))
+    (x.x.abs() + y.x.abs() + z.x.abs()) * (x.z.abs() + y.z.abs() + z.z.abs())
+}
+/// `b` as a box along the sides of `a`: its middle and half its size. Nothing when it stands askew in a way that no such box shows.
+priv fn seen_from(a: Stood, b: Stood) -> Option<(kit.Vec3, kit.Vec3)> {
+    let back = a.turn.back()
+    let middle = back.apply(b.at.minus(a.at))
+    let (x, y, z) = (back.apply(b.turn.apply(kit.vec3(1.0, 0.0, 0.0))), back.apply(b.turn.apply(kit.vec3(0.0, 1.0, 0.0))), back.apply(b.turn.apply(kit.vec3(0.0, 0.0, 1.0))))
+    let half = kit.vec3(
+        x.x.abs() * b.half.x + y.x.abs() * b.half.y + z.x.abs() * b.half.z,
+        x.y.abs() * b.half.x + y.y.abs() * b.half.y + z.y.abs() * b.half.z,
+        x.z.abs() * b.half.x + y.z.abs() * b.half.y + z.z.abs() * b.half.z)
+    let square = true
+    for v in [x, y, z] { if v.x.abs().max(v.y.abs()).max(v.z.abs()) < 0.9995 { square = false } }
+    if square { return .Some((middle, half)) }
+    // turned about the upright only, as a wall on a floor: what lies under or on top of it is right all the same
+    if y.y.abs() > 0.9995 && middle.y.abs() > a.half.y + half.y - 0.6 * a.half.y.min(half.y) { return .Some((middle, half)) }
+    .None
+}
+/// What each side has to know, in the order that wear.wgsl counts them: across x, y and z, then the far sides. Looking through all that a
+/// thing touches at every point of the picture cost more than everything else together.
+fn side_lists(half: kit.Vec3, near: [(kit.Vec3, kit.Vec3)]) -> Vec<Vec<Beside>> {
+    let out: Vec<Vec<Beside>> = []
+    for which in 0..6u64 {
+        let k = which % 3
+        let (u, v) = if k == 0 { (2u64, 1u64) } else if k == 1 { (0u64, 2u64) } else { (0u64, 1u64) }
+        let far = if which < 3 { 1.0f32 } else { -1.0 }
+        let found: Vec<(f32, Beside)> = []
+        for (middle, size) in near {
+            let stands = along(middle, k) * far + along(size, k) - along(half, k)
+            let begins = along(middle, k) * far - along(size, k) - along(half, k)
+            let (from, to) = ((along(middle, u) - along(size, u), along(middle, v) - along(size, v)), (along(middle, u) + along(size, u), along(middle, v) + along(size, v)))
+            if from.0 > along(half, u) + 0.2 || to.0 < -along(half, u) - 0.2 || from.1 > along(half, v) + 0.2 || to.1 < -along(half, v) - 0.2 { continue }
+            // an edge goes on in what lies beyond it, just below this side or just above it: then it is a corner of a room
+            let beyond = from.0 < -along(half, u) - 0.001 || to.0 > along(half, u) + 0.001 || from.1 < -along(half, v) - 0.001 || to.1 > along(half, v) + 0.001
+            let joins = beyond && ((begins < -0.012 && stands > -0.012) || (begins < 0.012 && stands > 0.012))
+            if !joins && !(stands >= 0.004 && begins < 0.05) { continue }
+            // how much of this side it is near to
+            let wide = (to.0.min(along(half, u)) - from.0.max(-along(half, u))).max(0.0) + 0.05
+            let high = (to.1.min(along(half, v)) - from.1.max(-along(half, v))).max(0.0) + 0.05
+            // an edge that is wrongly open lets light into a room, so those that close one are never left out for a larger thing
+            found.push((wide * high, Beside { from, to, stands, joins }))
+        }
+        // free_of in wear_edge.wgsl ends at the first in which no edge goes on. Then the largest first, and of equal ones the first
+        found.sort_by { (a: (f32, Beside), b: (f32, Beside)) -> std.Ordering => if a.1.joins != b.1.joins { if a.1.joins { .Less } else { .Greater } } else if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
+        let kept: Vec<Beside> = []
+        for (_, b) in found { if kept.len() < BESIDE { kept.push(b) } }
+        out.push(kept)
+    }
+    out
+}
+/// What each worn one touches. Sorted along x, so that only those are compared that can meet.
+fn touching(all: [Stood]) -> Vec<Found> {
+    let out: Vec<Found> = []
+    let reach: Vec<f32> = []
+    let order: Vec<(f32, u64)> = []
+    for i in 0..all.len() {
+        let s = all[i]
+        let r = s.half.length() + TOUCH
+        reach.push(r)
+        out.push(Found { near: [], foot: s.at.y - s.rises(), top: s.at.y + s.rises(), first: i })
+        if (s.worn || s.solid) && s.at.is_finite() && s.rises().is_finite() && (s.at.x - r).is_finite() && (s.at.x + r).is_finite() { order.push((s.at.x - r, i)) }
+    }
+    order.sort_by { (a: (f32, u64), b: (f32, u64)) -> std.Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) } }
+    let pairs: Vec<(u64, u64)> = []
+    for n in 0..order.len() {
+        let i = order[n].1
+        for m in n + 1..order.len() {
+            let j = order[m].1
+            if order[m].0 > all[i].at.x + reach[i] { break }
+            if (all[i].at.y - all[j].at.y).abs() > reach[i] + reach[j] || (all[i].at.z - all[j].at.z).abs() > reach[i] + reach[j] { continue }
+            if all[i].worn && all[j].solid { pairs.push((i, j)) }
+            if all[j].worn && all[i].solid { pairs.push((j, i)) }
+        }
+    }
+    // in the order of the picture, whatever stands further left
+    pairs.sort_by { (a: (u64, u64), b: (u64, u64)) -> std.Ordering => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    // whose foot and top go on in another one: a wall made of several pieces
+    let (below, above): (Vec<Option<u64>>, Vec<Option<u64>>) = (Vec.filled(all.len(), Option<u64>.None), Vec.filled(all.len(), Option<u64>.None))
+    let walls: Vec<(u64, u64)> = []
+    let hangs = Vec.filled(all.len(), false)
+    let grounded = Vec.filled(all.len(), false)
+    for (i, j) in pairs {
+        let (a, b) = (all[i], all[j])
+        let .Some((middle, half)) = seen_from(a, b) else { continue }
+        let gap = -1000.0f32
+        for k in 0..3u64 { gap = gap.max(along(middle, k).abs() - along(half, k) - along(a.half, k)) }
+        if gap > TOUCH { continue }
+        out[i].near.push((middle, half))
+        let (low, high) = (b.at.y - b.rises(), b.at.y + b.rises())
+        let (own_low, own_high) = (a.at.y - a.rises(), a.at.y + a.rises())
+        // one of its upright sides lies in one plane with one of ours: the wall goes on
+        let up = a.turn.back().apply(kit.UP)
+        let goes_on = false
+        for k in 0..3u64 { if along(up, k).abs() < 0.7 && ((along(middle, k) + along(half, k) - along(a.half, k)).abs() < 0.004 || (along(middle, k) - along(half, k) + along(a.half, k)).abs() < 0.004) && along(half, k) < along(a.half, k) * 4.0 && along(a.half, k) < along(half, k) * 4.0 && b.worn { goes_on = true } }
+        if goes_on && (a.turn.x * b.turn.x + a.turn.y * b.turn.y + a.turn.z * b.turn.z + a.turn.w * b.turn.w).abs() > 0.999999 && a.stuff == b.stuff && a.stuff != .Wood && gap < 0.002 { walls.push((i, j)) }
+        if (high - own_low).abs() < TOUCH && goes_on { below[i] = .Some(j) }
+        else if high > own_low - TOUCH && high < own_high - 0.02 && low < own_low + TOUCH && !goes_on && b.stands_on() > a.stands_on() * 0.8 { out[i].foot = if grounded[i] { out[i].foot.max(high) } else { high } ; grounded[i] = true }
+        else if (low - own_high).abs() < TOUCH && goes_on { above[i] = .Some(j) }
+        else if own_low > low + 0.01 { hangs[i] = true }
+    }
+    // from piece to piece down to the ground and up to the top, at most so many
+    for _ in 0..12u64 {
+        for i in 0..all.len() {
+            if below[i] is .Some(j) { if out[j].foot < out[i].foot || grounded[j] { out[i].foot = out[j].foot ; grounded[i] = true } }
+            if above[i] is .Some(j) { out[i].top = out[i].top.max(out[j].top) }
+        }
+        for (i, j) in walls {
+            if out[j].first < out[i].first { out[i].first = out[j].first }
+            // a piece above a window stands on those beside it
+            if grounded[j] && (!grounded[i] || out[j].foot < out[i].foot) { out[i].foot = out[j].foot ; grounded[i] = true }
+        }
+    }
+    let crowns = [f.top for f in out]
+    for i in 0..all.len() { crowns[out[i].first] = crowns[out[i].first].max(out[i].top) }
+    for i in 0..all.len() { out[i].crown = crowns[out[i].first] }
+    for i in 0..all.len() { let f = out[i].first ; if f != i { out[i].moved = all[i].turn.back().apply(all[i].at.minus(all[f].at)) } }
+    for i in 0..all.len() { if all[i].worn { out[i].sides = side_lists(all[i].half, out[i].near) } }
+    // what only hangs on something that reaches further down has no damp from below
+    for i in 0..all.len() { if hangs[i] && !grounded[i] && below[i].is_none() { out[i].foot = -10000.0 } }
+    out
+}
+
+/// Whether its pattern would run over it: one goes by the size, and streaks by what is upwards. A box in the store keeps what is drawn (`stand_still`), so for
+/// that only the size counts. Another thing may stand in the same place of the list: then it is made of something else or far away.
+fn runs(now: Stood, before: Stood, keeps: bool) -> bool {
+    // nothing is known of how large it was while it was neither old nor solid
+    (before.worn || before.solid) && now.stuff == before.stuff && now.at.minus(before.at).length() < 2.0 && (now.half != before.half || !keeps && tilted(now.turn, before.turn))
+}
+/// Twenty numbers for each worn thing, then eight for each box that a side of it has to know of; wear_edge.wgsl says which is which.
+priv const RECORD: u64 = 20
+priv const MOST_PLACES: u64 = 2097152
+fn Painter.wear_records(mut p: Painter, picture: kit.Picture) {
+    p.look_afresh(picture.time)
+    let stood: Vec<Stood> = Vec.with_capacity(picture.things.len())
+    let wears: Vec<Option<kit.Wear>> = Vec.with_capacity(picture.things.len())
+    let many: u64 = 0
+    // nothing at all was old in the last picture: then nobody knows what stood where
+    let first = p.worn.records.is_empty()
+    p.worn.records.clear()
+    for i in 0..picture.things.len() {
+        let t = picture.things[i]
+        let w = wear_of(t, picture.wear)
+        let room = match t.shape {
+            .Model(n) => if p.mesh_count(t.shape) > 0 { p.boxes[p.mesh_at(t.shape, 0).to_u64()] } else { (kit.Vec3 {}, kit.Vec3 {}) }
+            .Own(n) => if p.mesh_count(t.shape) > 0 { p.boxes[p.mesh_at(t.shape, 0).to_u64()] } else { (kit.Vec3 {}, kit.Vec3 {}) }
+            _ => (kit.vec3(-0.5, -0.5, -0.5), kit.vec3(0.5, 0.5, 0.5))
+        }
+        let now = stood_of(t, w.is_some(), room)
+        now.aged = if w is .Some(v) { v.age > 0.0 } else { false }
+        if i >= p.worn.plain.len() { p.worn.plain.push(0) }
+        // on the high level what tumbles stays old: nothing is kept there, and a thing that is new while it falls is worse
+        if i < p.worn.stood.len() && runs(now, p.worn.stood[i], !p.stores() || t.shape == .Box) { p.worn.plain[i] = STILL } else if p.worn.plain[i] > 0 { p.worn.plain[i] -= 1 }
+        if p.worn.plain[i] > 0 { w = .None ; now.worn = false ; now.aged = false }
+        stood.push(now)
+        wears.push(w)
+        if w.is_some() { many += 1 ; p.worn.records.push(many.to_u32()) } else { p.worn.records.push(0) }
+    }
+    let plain: Vec<bool> = []
+    if p.stores() && !first {
+        // the list may have got shorter or longer: then the place decides
+        let places: Set<u64> = Set.new()
+        if stood.len() != p.worn.stood.len() { for s in p.worn.stood { if s.solid && !s.aged { places.insert(marked(0, [s.at.x, s.at.y, s.at.z])) } } }
+        for i in 0..stood.len() {
+            let s = stood[i]
+            plain.push(if stood.len() == p.worn.stood.len() { let b = p.worn.stood[i] ; b.solid && !b.aged && b.stuff == s.stuff && s.at.minus(b.at).length() < 2.0 } else { places.contains(marked(0, [s.at.x, s.at.y, s.at.z])) })
+        }
+    }
+    if stood != p.worn.stood {
+        p.worn.keep(touching(stood))
+        p.worn.stood = stood
+    }
+    if p.stores() { p.lay_sheets(picture, wears, plain) }
+    let head: Vec<f32> = Vec.with_capacity(many * RECORD)
+    let tail: Vec<f32> = []
+    for i in 0..picture.things.len() {
+        let .Some(w) = wears[i] else { continue }
+        let t = picture.things[i]
+        // where the list of each side begins, in fours, and how many are in it
+        let lists: Vec<f32> = []
+        for which in 0..6u64 {
+            let (from, to) = p.worn.side(i, which)
+            // place times 8 has to stay exact in the shader's numbers. That is room for a hundred thousand things; those behind get no list
+            if (many * RECORD + tail.len()) / 4 >= MOST_PLACES { lists.push(0.0) ; continue }
+            lists.push((((many * RECORD + tail.len()) / 4) * 8 + to - from).to_f32())
+            for k in from..to { let b = p.worn.beside[k] ; for v in [b.from.0, b.from.1, b.to.0, b.to.1, b.stands, if b.joins { 1.0f32 } else { 0.0 }, 0.0, 0.0] { tail.push(v) } }
+        }
+        let moved = p.worn.lies[i].moved
+        for v in [w.age, w.rain, w.touch, w.damp, w.knocks, p.worn.lies[i].foot - t.at.y, p.worn.lies[i].top - t.at.y, pattern_number(picture.things[p.worn.lies[i].first]), p.worn.lies[i].crown - t.at.y, lists[0], lists[1], lists[2], moved.x, moved.y, moved.z, lists[3], lists[4], lists[5], if p.stores() { p.stored.begins[i].to_f32() } else { 0.0 }, 0.0] { head.push(place_number(v)) }
+    }
+    for v in tail { head.push(place_number(v)) }
+    if head.len() > p.worn.room {
+        for i in 0..p.worn.target_groups { p.out.free(WEAR_VIEWS + p.targets[i].id + 4) }
+        p.worn.target_groups = 0
+        if p.worn.room > 0 { for id in [WEAR_GROUP, WEAR_MIRROR_GROUP, WEAR_RECORDS] { p.out.free(id) } ; if p.stores() { p.out.free(FILL_GROUP) } }
+        p.worn.room = std.num.max(head.len() * 3 / 2, 256)
+        p.out.buffer(WEAR_RECORDS, p.worn.room * 4, render.STORAGE)
+        for (id, frame) in [(WEAR_GROUP, FRAME), (WEAR_MIRROR_GROUP, MIRROR_FRAME)] { p.wear_group(id, frame) }
+        if p.stores() {
+            let fill: Vec<(render.Binding, u32)> = [(.Uniform, FRAME), (.Storage, WEAR_RECORDS), (.TextureArray, PATTERNS), (.Sampler, PATTERN_SAMPLER)]
+            if p.level == 1 { fill.push((.Texture, CRACKS)) }
+            p.out.group(FILL_GROUP, FILL_LAYOUT, fill)
+        }
+        p.worn.sent.clear()
+    }
+    if head != p.worn.sent {
+        let b = std.bytes.Bytes.with_capacity(head.len() * 4)
+        for v in head { b.push_u32_le(v.to_bits()) }
+        p.out.write_buffer(WEAR_RECORDS, 0, b.view_of())
+        p.worn.sent = head
+    }
+}
+fn Painter.wear_group(mut p: Painter, id: u32, frame: u32) {
+    let all: Vec<(render.Binding, u32)> = [(.Uniform, frame), (.Storage, WEAR_RECORDS), (.TextureArray, PATTERNS), (.Sampler, PATTERN_SAMPLER)]
+    if p.stores() { all.push((.Storage, STORE_TABLE)) ; all.push((.Texture, STORE_A)) ; all.push((.Texture, STORE_B)) ; all.push((.Sampler, STORE_SAMPLER)) }
+    p.out.group(id, WEAR_LAYOUT, all)
+}
+/// A group for each of the other cameras that has none yet. Before the first pass, and after `Painter.screens`, which makes them.
+fn Painter.wear_views(mut p: Painter) {
+    for i in p.worn.target_groups..p.targets.len() { let id = p.targets[i].id ; p.wear_group(WEAR_VIEWS + id + 4, id + 3) }
+    p.worn.target_groups = p.targets.len()
+}
+/// Its seed, and above that a number for its size: two walls that nobody gave a seed show other spots, and equal things the same.
+fn pattern_number(t: kit.Thing) -> f32 { (t.seed % 1024 + (steps_of(t.size.x) * 7 + steps_of(t.size.y) * 131 + steps_of(t.size.z) * 977) % 4096 * 1024).to_f32() }
+/// In steps of 2 mm.
+priv fn steps_of(v: f32) -> u32 { if v.is_finite() { (v.abs().min(4000.0) * 500.0 + 0.5).to_u32() } else { 0 } }
+priv fn place_number(v: f32) -> f32 { if v.is_finite() { v } else { 0.0 } }
+
+/// Its shader stands behind that of all things and takes its place where that works out what they are made of.
+fn worn_shader() -> str {
+    THING_WGSL
+        .replace("let is_laid = !painted_on && picture_of.x > 0.0;", "let is_laid = !painted_on && picture_of.x > 0.0 && !aging(kind);")
+        .replace("} else if (!painted_on && !(matt &&", "} else if (aging(kind)) { made = aged(p, kind, side, long, within_right, within_down, pixel, painted_on);\n  } else if (!painted_on && !(matt &&")
+        // the whole number: there are more records than seeds
+        .replace("(u32(surface.z) >> 2u) & 1023u", "u32(surface.z) >> 2u")
+        .replace("shade *= cloud;", "shade *= cloud * sunk;")
+        .replace("{ n = worn(p, n); }", "{ n = edged(p, n); }")
+        .replace("clamp(dpdx(made.high),", "clamp(dpdxFine(made.high),")
+        .replace("clamp(dpdy(made.high),", "clamp(dpdyFine(made.high),")
+        .replace("if (hidden(p) || light.a < 0.0) { discard; }", "if (hidden(p) || light.a < 0.0 || cut_.gone) { discard; }")
+        .replace("i32(p.kind.z)", "seed_of(p)")
+        .replace("p.kind.z > 0u", "seed_of(p) > 0")
+}
+/// The pass for the depth before the light: where an edge has broken away nothing is drawn, so that the outline breaks, too.
+fn worn_form() -> str {
+    open_form()
+        .replace("// mask varying", "@location(2) within: vec3f, @location(3) @interpolate(flat) half_size: vec3f, @location(4) @interpolate(flat) side: vec3f, @location(5) @interpolate(flat) kind: vec3u, @location(6) @interpolate(flat) side_x: vec3f, @location(7) @interpolate(flat) side_y: vec3f, @location(8) @interpolate(flat) side_z: vec3f,")
+        .replace("// mask corner", "let long = vec3f(length(a), length(b), length(d)); out.within = corner * long; out.half_size = long * 0.5; out.side_x = a / long.x; out.side_y = b / long.y; out.side_z = d / long.z; out.side = normal; out.kind = vec3u(u32(surface.z) & 3u, u32(surface.w) & 31u, u32(surface.z) >> 2u);")
+        .replace("// mask test", "if (p.kind.x == 1u && broken_off(p)) { discard; }")
+}
+priv const BROKEN_OFF: str = r#"
+// The same question as in wear.wgsl, for a box.
+fn broken_off(p: Point) -> bool {
+  let a = abs(p.side);
+  var u = vec3f(1.0, 0.0, 0.0); var v = vec3f(0.0, 1.0, 0.0); var which = 2;
+  if (a.y > max(a.x, a.z)) { v = vec3f(0.0, 0.0, 1.0); which = 1; } else if (a.x > a.z) { u = vec3f(0.0, 0.0, 1.0); which = 0; }
+  let axis = vec3f(1.0) - u - v;
+  // written as in `edged`, for both have to come to the same answer
+  let way = normalize(p.sight.xyz);
+  let d = vec3f(dot(way, p.side_x), dot(way, p.side_y), dot(way, p.side_z));
+  return cut_at(p.within, p.half_size, d, u, v, axis * select(1.0, -1.0, dot(p.side, axis) < 0.0), vec2f(-1.0), which + select(0, 3, dot(p.side, axis) < 0.0), p.kind.z, p.kind.y, length(p.sight.xyz) * 0.0011, 0.0).gone;
+}
+"#
+/// Everything that is made once: the patterns, which the card draws here, and the pipelines. Where there is a store the patterns are smaller and
+/// come bit by bit (store_fill.blood).
+fn Painter.prepare_worn(mut p: Painter) {
+    if p.worn.ready { return }
+    p.worn.ready = true
+    let (side, sizes) = if p.stores() { (512u32, 10u32) } else { (1024u32, 11u32) }
+    let kinds: Vec<render.Binding> = [.Uniform, .Storage, .TextureArray, .Sampler]
+    if p.stores() { kinds.push(.Storage) ; kinds.push(.Texture) ; kinds.push(.Texture) ; kinds.push(.Sampler) }
+    p.out.layout(WEAR_LAYOUT, kinds)
+    p.out.sampler(PATTERN_SAMPLER, true, true, .None, if p.level == 2 { 4 } else { 1 })
+    p.out.texture(PATTERNS, side, side, PATTERN_LAYERS, sizes, .Rgba8, render.SAMPLED | render.TARGET)
+    p.worn.make = p.next
+    p.next += MAKING
+    for n in 0..PATTERN_LAYERS {
+        p.out.shader(p.worn.make + n, WEAR_MAKE_WGSL.replace("const LAYER = 0u;", "const LAYER = ${n}u;").replace("const SIDE = 1024.0;", "const SIDE = ${side}.0;"))
+        p.out.pipeline(p.worn.make + 8 + n, render.Pipeline { shader: p.worn.make + n, layouts: [], targets: [.Rgba8], cull: 0 })
+    }
+    let half = p.next
+    p.next += 1
+    p.out.shader(half, WEAR_HALF_WGSL)
+    p.out.pipeline(p.worn.make + HALVES, render.Pipeline { shader: half, layouts: [ONE_LAYOUT], targets: [.Rgba8], cull: 0 })
+    if p.stores() { p.prepare_store() } else { for layer in 0..PATTERN_LAYERS { p.make_pattern(layer, sizes) } }
+    p.worn_pipelines()
+    if p.own_light.both { p.own_light.again = true ; p.worn_pipelines() ; p.own_light.again = false }
+}
+/// One layer of the patterns, in all its sizes.
+fn Painter.make_pattern(mut p: Painter, layer: u32, sizes: u32) {
+    p.out.pass(2, [render.ColorTarget { texture: PATTERNS, layer, clear: .Some([0.0, 0.0, 0.0, 0.0]) }], .None)
+    p.out.use_pipeline(p.worn.make + 8 + layer)
+    p.out.draw(6 * STRIPS, 1, 0, 0)
+    p.out.end_pass()
+    p.smaller(PATTERNS, layer, 1, sizes)
+}
+/// Each size from `from` on out of the one before.
+fn Painter.smaller(mut p: Painter, texture: u32, layer: u32, from: u32, sizes: u32) { for mip in from..sizes { p.resized(texture, layer, mip - 1, mip) } }
+/// One size out of another, half as large or twice.
+fn Painter.resized(mut p: Painter, texture: u32, layer: u32, out_of: u32, mip: u32) {
+    let (view, group) = (p.next, p.next + 1)
+    p.next += 2
+    p.out.view(view, texture, out_of, layer)
+    p.out.group(group, ONE_LAYOUT, [(.Texture, view), (.Sampler, SMOOTH)])
+    p.out.pass(2, [render.ColorTarget { texture, layer, mip, clear: .Some([0.0, 0.0, 0.0, 0.0]) }], .None)
+    p.out.use_pipeline(p.worn.make + HALVES)
+    p.out.use_group(0, group)
+    p.out.draw(3, 1, 0, 0)
+    p.out.end_pass()
+}
+/// What lights old things. By itself, so that it can be run again for painted light (own_light.blood).
+fn Painter.worn_pipelines(mut p: Painter) {
+    p.shader(WEAR_SHADER, "$FRAME_WGSL$WIND_WGSL${sun.WGSL}$AIR_WGSL$STUFF_WGSL$LAID_WGSL$WEAR_EDGE_WGSL${if p.level == 2 { WEAR_WGSL.clone() } else { WEAR_WGSL.replace("const FINE = true;", "const FINE = false;") }}${worn_shader()}")
+    if p.stores() { p.shader(READ_SHADER, "$FRAME_WGSL$WIND_WGSL${sun.WGSL}$AIR_WGSL$STUFF_WGSL$LAID_WGSL$WEAR_EDGE_WGSL$WEAR_READ_WGSL${worn_shader().replace("else if (!painted_on && frame.right.w > 0.0 && !matt)", "else if (is_kept) { n = normalize(n - kept_lean); } else if (!painted_on && frame.right.w > 0.0 && !matt)")}") }
+    // on every level what is solid stands in the depth before the light, and the light asks for the same depth there
+    p.shader(WEAR_FORM, "$FRAME_WGSL$WIND_WGSL${lens.NORMAL_WGSL}$WEAR_EDGE_WGSL$BROKEN_OFF${worn_form()}")
+    let spec = render.Pipeline { shader: WEAR_FORM, layouts: [WEAR_LAYOUT], slots: [corner_slot(), thing_slot()], targets: p.form_targets(), depth: .Some(.Greater) }
+    p.pipeline(WORN + worn_pass(FORM), spec)
+    spec.cull = 0
+    p.pipeline(WORN_BOTH + worn_pass(FORM), spec)
+    for (pass, equal) in [(THING, true), (THING_ALONE, false)] {
+        let spec = render.Pipeline { shader: WEAR_SHADER, layouts: [WEAR_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: [corner_slot(), thing_slot()], targets: [.Rgba16Float], depth: .Some(if equal { .GreaterEqual } else { .Greater }), depth_write: !equal }
+        p.pipeline(WORN + worn_pass(pass), spec)
+        if p.stores() {
+            let read = spec.clone()
+            read.shader = READ_SHADER
+            p.pipeline(WORN_READ + worn_pass(pass), read)
+        }
+        spec.cull = 0
+        p.pipeline(WORN_BOTH + worn_pass(pass), spec)
+    }
+}
+/// Before the things are written: what they touch. The first time also shaders and patterns.
+fn Painter.wear(mut p: Painter, picture: kit.Picture) -> bool {
+    if !picture.has_wear() { p.worn.records.clear() ; return false }
+    p.prepare_worn()
+    p.wear_records(picture)
+    true
+}
+/// Glass, cutouts and shapes with pictures of their own stay as they are.
+fn Painter.can_wear(p: Painter, mesh: u64) -> bool { !p.glassy[mesh] && p.cuts[mesh].is_none() && !p.leafy[mesh] && p.sets_of[mesh].is_none() }
+/// `light_things` where some look old, and some may be harmed. What is harmed is drawn by harm alone.
+fn light_worn<G: kit.Game>(mut p: Painter, draws: [Draw], pass: u32, frame: u32, harm: u32) {
+    let wear = if frame == FRAME_GROUP { WEAR_GROUP } else if frame == MIRROR_FRAME_GROUP { WEAR_MIRROR_GROUP } else { WEAR_VIEWS + frame }
+    let last = 0u32
+    for d in draws { last = if d.worn { p.draw_worn(d, pass, frame, wear) } else if G.harms() && d.harmed { p.draw_harmed(d, pass == THING_ALONE, frame, harm) } else { p.draw_thing(d, pass, last) } }
+}
+/// The pass for the depth before the light, where old edges have broken away.
+fn Painter.form_worn(mut p: Painter, draws: [Draw]) {
+    let last = 0u32
+    for d in draws { last = if d.worn { p.draw_worn(d, FORM, FRAME_GROUP, WEAR_GROUP) } else { p.draw_thing(d, FORM, last) } }
+}
+/// One draw with the records beside the frame: `wear` is the group that has both. The next one gets the frame alone back.
+fn Painter.draw_worn(mut p: Painter, d: Draw, pass: u32, frame: u32, wear: u32) -> u32 {
+    let stored = p.stores() && pass != FORM
+    let boxes = stored && d.mesh == p.mesh_at(.Box, 0)
+    // the patterns are on their way: until then it is as new
+    if stored && !boxes && p.stored.made < SOFT_STEPS { return p.draw_thing(d, pass, 0) }
+    p.out.use_pipeline(p.lit_by((if boxes { WORN_READ } else if p.both[d.mesh.to_u64()] { WORN_BOTH } else { WORN }) + worn_pass(pass)))
+    p.out.use_group(0, wear)
+    if pass != FORM { p.out.use_group(2, NO_PICTURES) }
+    p.mesh_draw(d.mesh, d.count, d.first)
+    p.out.use_group(0, frame)
+    0
+}
