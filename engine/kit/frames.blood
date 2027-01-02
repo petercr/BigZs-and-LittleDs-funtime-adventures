@@ -1,0 +1,45 @@
+/// How long each of some pictures stays, in steps.
+///
+///     const EYES: [str; 3] = ["face/open.webp", "face/half.webp", "face/shut.webp"]
+///     // in `start`: blink: kit.frames([90, 3, 5])
+///     p.words.image(.BottomLeft, 4.0, 4.0, 20.0, 20.0, EYES[g.blink.at(g.steps)], 1.0)
+///
+/// It remembers nothing. Begin it anew by counting from another step: `f.at(g.steps - g.laughs_since)`.
+namespace kit
+
+/// How long each of some pictures stays, in steps.
+@derive(Eq, Show)
+pub struct Frames { priv ends: Vec<u32>, priv again: bool }
+
+/// Running sum that stops at the largest `u32`.
+priv fn add_steps(end: u32, n: u32) -> u32 {
+    std.num.min(std.u32.MAX.to_u64(), end.to_u64() + n.to_u64()).to_u32()
+}
+
+/// `again`: from the beginning after the last. Without it the last one stays.
+pub fn frames(steps: [u32], again: bool = true) -> Frames {
+    let ends: Vec<u32> = []
+    let end: u32 = 0
+    for n in steps {
+        end = add_steps(end, n)
+        ends.push(end)
+    }
+    Frames { ends, again }
+}
+
+/// The number of the picture that is due so many steps after the beginning.
+pub fn Frames.at(f: Frames, step: u32) -> u64 {
+    if f.ends.is_empty() { return 0 }
+    let long = f.long()
+    if long == 0 { return 0 }
+    let t = if f.again { step % long } else if step >= long { long - 1 } else { step }
+    for i in 0..f.ends.len() {
+        if t < f.ends[i] { return i }
+    }
+    f.ends.len() - 1
+}
+
+/// All of them together, in steps.
+pub fn Frames.long(f: Frames) -> u32 {
+    if f.ends.is_empty() { 0 } else { f.ends[f.ends.len() - 1] }
+}

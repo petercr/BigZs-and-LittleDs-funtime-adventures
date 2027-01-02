@@ -21,7 +21,7 @@ pub struct Day {
     pub turn: f32 = 0.0
     /// 0: ordinary night. 1: the sun stays at 8 degrees all night as a low amber glow; values between blend a faint glow over night.
     pub ember: f32 = 0.0
-    /// 0: clear sky. 1: overcast — softer sun, greyer sky, higher `shade`, fewer stars.
+    /// 0: clear sky. 1: overcast — softer sun, greyer sky, fewer stars, and more `shade` while the sun is high.
     pub cloudy: f32 = 0.0
 }
 
@@ -184,6 +184,12 @@ priv fn dl_shade_at(e: f32) -> f32 {
     dl_table_f32(e, [(-14.0, 0.30), (-6.0, 0.46), (0.0, 0.48), (6.0, 0.44), (18.0, 0.41), (36.0, 0.38)])
 }
 
+/// The same under a closed cover of clouds. It takes light away at every height of the sun: under a low sun and at night a high
+/// share from everywhere would make the ground brighter than it is without clouds.
+priv fn dl_overcast_shade_at(e: f32) -> f32 {
+    dl_table_f32(e, [(-14.0, 0.23), (-6.0, 0.33), (0.0, 0.33), (6.0, 0.37), (18.0, 0.48), (36.0, 0.66), (60.0, 0.80)])
+}
+
 /// Pulls a colour toward cool overcast grey while keeping its brightness.
 priv fn dl_overcast(c: Color, amount: f32) -> Color {
     let l = c.r.to_f32() * 0.30 + c.g.to_f32() * 0.59 + c.b.to_f32() * 0.11
@@ -271,13 +277,14 @@ pub fn daylight(hour: f32, shape: Day) -> Daylight {
         let tinted = if glow > 0.0 { base_tint.mix(DL_EMBER_SUN, glow_s) } else { base_tint }
         // Fade with zero slope to black at -1 degree so shadows, beams, glints and horizon tint never snap.
         let rise = dl_smooth(((deep + 1.0) / 4.0).clamp(0.0, 1.0))
-        let veil = (1.0 - 0.55 * cloudy).clamp(0.0, 1.0)
+        // A low sun has more cloud in its way. With the smaller shade there it would gleam through a closed cover.
+        let veil = 1.0 - dl_table_f32(deep, [(30.0, 0.67), (60.0, 0.55)]) * cloudy
         black.mix(tinted, rise * veil)
     } else if deep <= -6.0 {
         let moon_k = dl_smooth(((-6.0 - deep) / 4.0).clamp(0.0, 1.0))
         let moon_tint = if glow > 0.0 { DL_MOON.mix(DL_EMBER_SUN, glow_s * 0.5) } else { DL_MOON }
-        // Clouds halve moonlight rather than extinguishing it so nights stay readable.
-        black.mix(moon_tint, (0.72 * moon_k * (1.0 - 0.5 * cloudy)).clamp(0.0, 1.0))
+        // Clouds dim moonlight rather than extinguishing it so nights stay readable.
+        black.mix(moon_tint, (0.72 * moon_k * (1.0 - 0.54 * cloudy)).clamp(0.0, 1.0))
     } else {
         // Strictly black throughout the sun-to-moon swing so no disc, shadow, beam or glint moves across the sky.
         black
@@ -297,7 +304,7 @@ pub fn daylight(hour: f32, shape: Day) -> Daylight {
     }
 
     let base_shade = dl_shade_at(deep)
-    let overcast_shade = 0.45 + 0.35 * day
+    let overcast_shade = dl_overcast_shade_at(deep)
     let shade = if !finite { std.f32.NAN } else { base_shade + (overcast_shade - base_shade) * cloudy }
     // Stars come only when the sky has lost its colours, from 5 degrees down to 14 (the sky and mirror shaders blend over 0..0.25).
     let stars = 0.75 * dl_smooth(((-5.0 - deep) / 9.0).clamp(0.0, 1.0)) * (1.0 - glow_s) * (1.0 - cloudy)

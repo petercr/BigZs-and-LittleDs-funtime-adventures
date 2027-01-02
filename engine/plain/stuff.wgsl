@@ -43,6 +43,9 @@ const LEAVES = 13u;
 const LEAF = 14u;
 // pale stone that has stood outside for a few hundred years
 const OLD_STONE = 15u;
+// the inside of stone that has just broken, by its material's name: no game sets it itself. 16 is plaster, in the
+// shaders of old surfaces
+const BROKEN_STONE = 17u;
 
 struct Made {
   // times the thing's own colour, and a colour that covers so much of it (w)
@@ -132,7 +135,9 @@ fn made_of(kind: u32, at: vec3f, side: vec3f, long: vec3f, below: f32, near: f32
       m.tint = vec3f(0.86 + 0.26 * blocks.z + spots * 0.5 + (flakes.z - 0.5) * 0.16) * mix(vec3f(1.05, 1.0, 0.93), vec3f(0.95, 0.99, 1.06), big);
       m.tint *= (1.0 - 0.72 * crack) * (1.0 - 0.45 * dark) * (1.0 + 0.5 * light) * (0.94 + 0.12 * small);
       m.rough = 0.14 + spots * 0.2 - 0.25 * light;
-      m.high = blocks.z * 0.020 - blocks.x * 0.010 + (flakes.z * 0.0022 - flakes.x * 0.004) - crack * 0.014 + (small - 0.5) * 0.004;
+      // No height of its own for each block: where two meet it would jump, and the slope is taken between pairs of pixels, so
+      // that every other pixel along the seam would be lit from anywhere.
+      m.high = (small - 0.5) * 0.004 - blocks.x * 0.010 - flakes.x * 0.004 - crack * 0.014;
       m.open = (1.0 - 0.6 * crack) * (1.0 - 0.12 * chip);
     }
     case BRICK, TILE: {
@@ -311,6 +316,26 @@ fn made_of(kind: u32, at: vec3f, side: vec3f, long: vec3f, below: f32, near: f32
       m.high = (0.8 - tuft.x) * 0.055 + (on_top * 0.006 + sqrt(leaf.x) * 0.005 - leaf.y * 0.0015) * near;
       m.open = (1.0 - 0.35 * deep) * mix(1.0, 0.55 + 0.45 * shows, near);
     }
+    case BROKEN_STONE: {
+      // No weather has been here: grains side by side, grey, white and dark, each broken where it was weakest. All of its height is smooth
+      // from place to place, or single pixels would be lit from anywhere.
+      // Three sizes of grain, 14, 7 and 4 millimetres, that stay where they are in the stone. Each comes in slowly as one walks up to it, and only
+      // once it is wider than a pixel, or it would swarm.
+      let seen = smoothstep(0.70, 0.92, fine);
+      let crumbs = mix(0.5, cloudy(at.zxy * 137.0 + 11.0), smoothstep(0.41, 0.84, fine));
+      let lumps = cloudy(at * 17.0 + 7.0);
+      let rasp = mix(0.5, cloudy(at * 74.0 + 3.0), smoothstep(0.0, 0.70, fine));
+      let grains = pieces(at * 270.0);
+      let own = mix(0.5, grains.z, seen);
+      let mica = step(0.84, grains.z) * seen;
+      let quartz = (1.0 - step(0.13, grains.z)) * seen;
+      m.tint = vec3f(0.88 + 0.22 * lumps + (own - 0.5) * 0.22 + (rasp - 0.5) * 0.34 + (crumbs - 0.5) * 0.30 + (grit - 0.5) * 0.16 * seen + spots * 0.25) * mix(vec3f(1.04, 1.0, 0.94), vec3f(0.97, 1.0, 1.03), middle);
+      m.tint *= (1.0 - 0.34 * mica) * (1.0 + 0.24 * quartz);
+      m.rough = 0.12 - 0.35 * quartz;
+      m.high = (lumps - 0.5) * 0.010 + (small - 0.5) * 0.0060 + (rasp - 0.5) * 0.0022 + (crumbs - 0.5) * 0.0010 - grains.x * 0.0010 * seen;
+      // dust fills what lies deep: only the hollows are darker
+      m.open = 0.80 + 0.20 * smoothstep(0.25, 0.6, lumps * 0.5 + small * 0.5);
+    }
     case OLD_STONE: {
       let wide = cloudy(at * 0.55 + 41.0);
       let cloud_ = cloudy(at * 3.1 + 11.0);
@@ -339,7 +364,8 @@ fn made_of(kind: u32, at: vec3f, side: vec3f, long: vec3f, below: f32, near: f32
       let damp = smoothstep(0.55, 0.95, side.y) * smoothstep(0.60, 0.84, big * 0.35 + middle * 0.30 + small * 0.35 + (wide - 0.5) * 0.45);
       m.over = vec4f(mix(vec3f(0.055, 0.075, 0.022), vec3f(0.16, 0.19, 0.055), small * 0.6 + grit * 0.4), damp * 0.62);
       m.rough = 0.22 + (small - 0.5) * 0.16 + 0.1 * grime;
-      m.high = (cloud_ - 0.5) * 0.020 + (chip.z - 0.5) * 0.007 * near + (small - 0.5) * 0.0055 + (grit - 0.5) * 0.0008 - crack * 0.009 - pit * 0.0045 + lichen * 0.0014 + damp * (0.004 + 0.006 * small);
+      // Chips differ in colour, not in height: it would jump from one to the next, as it did in STONE.
+      m.high = (cloud_ - 0.5) * 0.020 + (small - 0.5) * 0.0055 + (grit - 0.5) * 0.0008 - crack * 0.009 - pit * 0.0045 + lichen * 0.0014 + damp * (0.004 + 0.006 * small);
       m.open = (1.0 - 0.5 * crack) * (1.0 - 0.35 * pit);
     }
     case LEAF: {

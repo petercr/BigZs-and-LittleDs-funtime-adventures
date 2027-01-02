@@ -1,4 +1,4 @@
-/// The shadows of lamps. A lamp with `casts` gets six small shadow maps, one for each side of a cube round it. A side is drawn only when
+/// The shadows of lamps. A spot needs one map. A point lamp with `casts` gets six small shadow maps, one for each side of a cube round it. A side is drawn only when
 /// something on it is another than it was: a hall whose pillars and lamps stand still costs a look into the maps and nothing else, and
 /// someone who walks through it, or a plant in the wind, only the sides that they are on. thing.wgsl looks into the maps, lamp_cast.wgsl draws them.
 namespace plain
@@ -55,12 +55,12 @@ fn caster_of(t: kit.Thing, mesh: u32, anew: u32, place: u32, block: Block, sways
     }
 }
 /// Whether some of it may stand on this side of a lamp. `ahead` and the four edges of the side each cut a part away.
-fn Block.is_on(c: Block, side: u64, lamp: kit.Vec3, reach: f32) -> bool {
+fn Block.in_light(c: Block, axes: (kit.Vec3, kit.Vec3, kit.Vec3), lamp: kit.Vec3, reach: f32, narrow: f32) -> bool {
     let from = c.middle.minus(lamp)
-    let (right, up, ahead) = SIDE_WAYS[side]
+    let (right, up, ahead) = axes
     if c.goes(from, ahead) <= 0.0 || -c.goes(from, ahead.times(-1.0)) > reach { return false }
     // a map sees a little more than its quarter
-    let wide = ahead.times(1.0 / LAMP_NARROW)
+    let wide = ahead.times(1.0 / narrow)
     c.goes(from, wide.plus(right)) > 0.0 && c.goes(from, wide.minus(right)) > 0.0 && c.goes(from, wide.plus(up)) > 0.0 && c.goes(from, wide.minus(up)) > 0.0
 }
 
@@ -131,32 +131,35 @@ fn Painter.lamp_floats(p: Painter, lamps: [Light], slots: [Option<u64>]) -> Vec<
     out
 }
 /// Draws every side on which something is new.
-fn Painter.lamp_passes<O: Others>(mut p: Painter, others: O, lamps: [Light], slots: [Option<u64>], casters: [Caster], eye: kit.Vec3) {
-    let stand = others.stand()
+fn lamp_passes<G: kit.Game, O: Others>(mut p: Painter, others: O, lamps: [Light], slots: [Option<u64>], casters: [Caster], eye: kit.Vec3) {
     for i in 0..lamps.len() {
         let .Some(s) = slots[i] else { continue }
         let l = lamps[i]
         let (a, b) = lamp_depth(l)
-        for side in 0..6u64 {
+        let spot = l.spot
+        let cone = G.cones() && spot.outer > -1.5
+        let narrow = if G.cones() { LAMP_NARROW / spot.spread } else { LAMP_NARROW }
+        let faces: u64 = if cone { 1 } else { 6 }
+        for side in 0..faces {
+            let axes = if cone { spot.axes() } else { SIDE_WAYS[side] }
             // somebody who moves is another in every picture
-            let alive = false
-            for (at, size) in stand {
-                let body = Block { middle: at, halves: [kit.vec3(size * 0.6, 0.0, 0.0), kit.vec3(0.0, size * 0.6, 0.0), kit.vec3(0.0, 0.0, size * 0.6)] }
-                if body.is_on(side, l.at, l.reach) { alive = true }
-            }
+            let view = View.Side(axes, l.at, l.reach, narrow)
+            let alive = others.throws_on(view)
             let (here, sways): (Vec<Caster>, bool) = ([], false)
             let mark = marked(MARK, [l.reach, l.clear])
-            for c in casters { if c.block.is_on(side, l.at, l.reach) { here.push(c) ; mark = mark_both(mark, c.mark) ; if c.sways { sways = true } } }
+            if cone { mark = marked(mark, [spot.way.x, spot.way.y, spot.way.z, narrow]) }
+            // the same question as the view's, which would bring the camera's and the sun's into this loop: 1 KB in every game
+            for c in casters { if c.block.in_light(axes, l.at, l.reach, narrow) { here.push(c) ; mark = mark_both(mark, c.mark) ; if c.sways { sways = true } } }
             // 0 says that it has to be drawn
             if mark == 0 { mark = 1 }
             if !alive && !sways && p.lamp_maps.slots[s].drawn[side] == mark { continue }
             p.lamp_maps.slots[s].drawn[side] = if alive || sways { 0 } else { mark }
 
             let layer = (s * 6 + side).to_u32()
-            let (right, up, ahead) = SIDE_WAYS[side]
+            let (right, up, ahead) = axes
             let from = l.at.minus(eye)
             let bytes = std.bytes.Bytes.with_capacity(64)
-            let _ = put(mut bytes, [right.x, right.y, right.z, a, up.x, up.y, up.z, b, ahead.x, ahead.y, ahead.z, 0.0, from.x, from.y, from.z, LAMP_NARROW])
+            let _ = put(mut bytes, [right.x, right.y, right.z, a, up.x, up.y, up.z, b, ahead.x, ahead.y, ahead.z, 0.0, from.x, from.y, from.z, narrow])
             p.out.write_buffer(LAMP_SIDES + layer, 0, bytes.view_of())
             p.out.pass(1, [], .Some(render.DepthTarget { texture: LAMP_MAPS, layer, clear: .Some(1.0) }))
             p.out.use_group(1, LAMP_GROUPS + layer)
@@ -173,7 +176,7 @@ fn Painter.lamp_passes<O: Others>(mut p: Painter, others: O, lamps: [Light], slo
                     k += many
                 }
             }
-            if alive { others.shade_lamp(mut p) }
+            if alive { others.shade_lamp(view, mut p) }
             p.out.end_pass()
         }
     }

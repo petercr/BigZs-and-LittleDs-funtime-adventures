@@ -1,0 +1,63 @@
+/// Warm bodies in thermal vision (`heat` on a thing or an actor, `Picture.thermal`). Its part of the shaders is put in only for a game that says
+/// `highlights`; no other names these texts, so they aren't in it.
+namespace plain
+
+/// Red is in 0..1. Each pair of units above it carries one step of heat, keeping the same instance size.
+fn warm_red(red: f32, heat: f32) -> f32 {
+    if !heat.is_finite() || heat <= 0.0 { return red }
+    red + (heat.clamp(0.0, 1.0) * 255.0 + 0.5).to_u32().to_f32() * 2.0
+}
+
+/// Colours of the screen, so the same heat reads alike in shade and sun.
+priv const HEAT_COLOURS: str = r#"  var s = on_screen(clamp(rgb, vec3f(0.0), vec3f(1.0)));
+  if (frame.focus.y > 0.0) {
+    var stops = array<vec3f, 5>(vec3f(8, 12, 56), vec3f(56, 16, 128), vec3f(208, 32, 32), vec3f(255, 152, 16), vec3f(255, 252, 224));
+    let heat = clamp(textureSampleLevel(light, smooth_, uv, 0.0).a - 1.0, 0.0, 1.0);
+    let k = clamp(dot(s, vec3f(0.299, 0.587, 0.114)) * 0.18 + heat * 0.82, 0.0, 1.0) * 4.0;
+    let first = min(u32(k), 3u);
+    s = mix(s, mix(stops[first], stops[first + 1u], k - f32(first)) / 255.0, frame.focus.y);
+  }
+"#
+/// Each of these places is there once in thing.wgsl, figure.wgsl, finish.wgsl or focus.wgsl: heat_tests.blood looks.
+priv const HEAT_CHANGES: [(str, str); 6] = [
+    // the heat comes off the red of a thing ...
+    ("@location(8) color: vec4f, @location(9) surface: vec4f,\n) -> Point {\n", "@location(8) warm: vec4f, @location(9) surface: vec4f,\n) -> Point {\n  let warmth = u32(warm.r * 0.5);\n  let color = vec4f(warm.r - 2.0 * f32(warmth), warm.gba);\n"),
+    // ... and of a figure, ...
+    ("  var look = figure_looks[index];\n", "  let warm = figure_looks[index];\n  let warmth = u32(warm.r * 0.5);\n  var look = vec4f(warm.r - 2.0 * f32(warmth), warm.gba);\n"),
+    // ... stands above the two flags on its way, ...
+    ("  out.side_x = a / long.x;\n", "  out.kind.w |= warmth << 2u;\n  out.side_x = a / long.x;\n"),
+    // ... and in the light as what alpha has above one, for the light is floating point. What one sees through has less than one and stays cold.
+    ("  if (hidden(p) || light.a < 0.0) { discard; }\n  return light;", "  if (hidden(p) || light.a < 0.0) { discard; }\n  return vec4f(light.rgb, light.a + select(0.0, f32((p.kind.w >> 2u) & 255u) / 255.0, light.a == 1.0));"),
+    ("  let s = on_screen(clamp(rgb, vec3f(0.0), vec3f(1.0)));\n", HEAT_COLOURS),
+    // The blur behind a held thing writes alpha as well and would wipe the heat out. So thermal vision sees the room sharp.
+    ("* min(sum.a, 1.0));\n", "* min(sum.a, 1.0) * (1.0 - frame.focus.y));\n"),
+]
+
+/// Before `prepare`, which makes the shaders.
+fn Painter.has_heat(mut p: Painter) {
+    p.has_last_row()
+    p.heat_changes = [(at.clone(), new.clone()) for (at, new) in HEAT_CHANGES]
+}
+/// A shader that lights things or figures, the blur or the last one, as this game needs it.
+fn Painter.warmed(p: Painter, code: str) -> str {
+    if p.heat_changes.is_empty() { return code.clone() }
+    let out = with_last_row(code)
+    for (at, new) in p.heat_changes { out = swapped(out, at, new) }
+    out
+}
+/// `replace` for texts that are known only while the game runs. That one is 32 KB of program, and every game comes by here.
+priv fn swapped(code: str, at: str, new: str) -> str {
+    let out = ""
+    let (done, k) = (0u64, 0u64)
+    while k + at.len() <= code.len() {
+        let same = 0u64
+        while same < at.len() && code.byte(k + same) == at.byte(same) { same += 1 }
+        if same < at.len() { k += 1 ; continue }
+        out.push(code[done..k])
+        out.push(new)
+        k += same
+        done = k
+    }
+    out.push(code[done..code.len()])
+    out
+}

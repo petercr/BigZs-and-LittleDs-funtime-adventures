@@ -1,0 +1,104 @@
+/// A list of stops and where one is in it. It moves nobody.
+///
+///     round: kit.patrol([gate, well, hall], 60)          // in `start`: wait one second at each
+///
+///     if !g.chases && g.round.goal() is .Some(goal) {    // in `step`
+///         g.ways.lead_to(goal)
+///         if g.ways.far(g.guard.at).is_none() { g.round.skip() }
+///         else {
+///             g.guard.step(g.ways.from(g.guard.at), false, false, g.level)
+///             let _ = g.round.step(g.guard.at.far_from(goal) < 0.4)
+///         }
+///     }
+///
+/// One `Ways` leads to one goal. Guards with rounds of their own need one each, or walk straight between stops in
+/// open rooms. `skip` gives up a stop with no way. After a chase, `resume` picks the nearest stop. A game that does
+/// not call `step` during the chase keeps its place in the round.
+namespace kit
+
+/// A list of stops and where one is in it. It moves nobody.
+@derive(Eq, Show)
+pub struct Patrol {
+    /// Steps to wait at each stop.
+    pub wait: u32
+    /// Back the same way at the end. Without it: from the last stop to the first.
+    pub back: bool = false
+    priv stops: Vec<Vec3> = []
+    priv at: u64 = 0
+    priv homeward: bool = false
+    priv left: u32 = 0
+}
+
+pub fn patrol(stops: [Vec3], wait: u32, back: bool = false) -> Patrol {
+    Patrol { wait, back, stops: stops.to_vec() }
+}
+
+/// Where to go now. None without stops.
+pub fn Patrol.goal(p: Patrol) -> Option<Vec3> {
+    if p.at < p.stops.len() { .Some(p.stops[p.at]) } else { .None }
+}
+
+/// The next stop, and which way a round with `back` faces after it.
+priv fn Patrol.next_stop(p: Patrol) -> (u64, bool) {
+    let n = p.stops.len()
+    if n <= 1 { return (0, false) }
+    if !p.back || n == 2 { return ((p.at + 1) % n, false) }
+    if p.homeward {
+        if p.at == 0 { (1, false) } else { (p.at - 1, true) }
+    } else if p.at + 1 >= n {
+        (p.at - 1, true)
+    } else {
+        (p.at + 1, false)
+    }
+}
+
+priv fn Patrol.go_next(mut p: Patrol) {
+    let (at, homeward) = p.next_stop()
+    p.at = at
+    p.homeward = homeward
+    p.left = 0
+}
+
+/// Once a step. `there`: the guard has reached `goal()`. True in the step in which the next goal begins.
+pub fn Patrol.step(mut p: Patrol, there: bool) -> bool {
+    if p.stops.len() <= 1 || !there { return false }
+    if p.wait == 0 {
+        p.go_next()
+        return true
+    }
+    if p.left == 0 { p.left = p.wait }
+    p.left -= 1
+    if p.left == 0 {
+        p.go_next()
+        return true
+    }
+    false
+}
+
+/// Gives up this stop: there is no way to it.
+pub fn Patrol.skip(mut p: Patrol) {
+    if p.stops.is_empty() { return }
+    p.go_next()
+}
+
+/// Goes on with the stop that is nearest to this place: after a chase.
+pub fn Patrol.resume(mut p: Patrol, from: Vec3) {
+    let best: Option<u64> = .None
+    let near = 0.0f32
+    for i in 0..p.stops.len() {
+        let s = p.stops[i]
+        if !s.is_finite() { continue }
+        let d = from.far_from(s)
+        if best.is_none() || d < near {
+            best = .Some(i)
+            near = d
+        }
+    }
+    let .Some(i) = best else { return }
+    p.at = i
+    p.left = 0
+    let n = p.stops.len()
+    if p.back && n > 1 {
+        if i == 0 { p.homeward = false } else if i + 1 == n { p.homeward = true }
+    }
+}

@@ -88,6 +88,29 @@ pub fn Weather.step(mut w: Weather) {
     }
 }
 
+/// Light on flat white ground with that `shade`, as a game shows it: from the sun or the moon, and from everywhere. `day` in
+/// plain.blood bends the shade, and `from_everywhere` in thing.wgsl gives it the sky's colour.
+priv fn light_on_ground(p: Picture, shade: f32) -> f32 {
+    let (eye, sky) = (vec3(0.2126, 0.7152, 0.0722), p.sky.light())
+    let bright = sky.dot(vec3(0.3, 0.5, 0.2)).max(0.004)
+    let around = shade * (0.42 + 0.58 * shade * shade)
+    let straight = 1.25 * p.sun_color.light().dot(eye) * p.sun.unit_or(UP).y.max(0.0)
+    straight * (1.0 - around) + vec3(sky_light_up(sky.x, bright), sky_light_up(sky.y, bright), sky_light_up(sky.z, bright)).dot(eye) * around
+}
+/// One colour of the light from everywhere on what looks up, for a sky of that much of it.
+priv fn sky_light_up(v: f32, bright: f32) -> f32 { (0.4 * v + 0.6) * (0.38 + 0.62 * v / bright).min(1.9) }
+/// The shade under clouds: `wanted`, or as much of it as leaves the ground no lighter than `most`. Under a low sun and at night a
+/// high shade would make it lighter than it is without clouds. Never less than the game's own.
+priv fn shade_under(p: Picture, wanted: f32, most: f32) -> f32 {
+    if light_on_ground(p, wanted) <= most { return wanted }
+    let (low, high) = (p.shade, wanted)
+    for _ in 0..12u32 {
+        let middle = (low + high) * 0.5
+        if light_on_ground(p, middle) > most { high = middle } else { low = middle }
+    }
+    low
+}
+
 /// After daylight, round the camera or another place in the world.
 pub fn Weather.apply(w: Weather, mut p: Picture, focus: Vec3) {
     let cloud = share_of_sky(w.cloudy)
@@ -95,8 +118,9 @@ pub fn Weather.apply(w: Weather, mut p: Picture, focus: Vec3) {
         p.clouds = p.clouds.max(cloud)
         // Even faint stars show through the clouds. Fade them out by the time it rains.
         p.stars *= 1.0 - cloud.min(0.9) / 0.9
-        p.shade += (0.85 - p.shade).max(0.0) * cloud
+        let most = light_on_ground(p, p.shade) * (1.0 - 0.3 * cloud)
         p.sun_color = p.sun_color.mix(rgb(0x000000), 0.65 * cloud)
+        p.shade = shade_under(p, p.shade + (0.85 - p.shade).max(0.0) * cloud, most)
     }
     if w.haze > 0.0 {
         let far = (1.0 / w.haze).min(1.0e12)

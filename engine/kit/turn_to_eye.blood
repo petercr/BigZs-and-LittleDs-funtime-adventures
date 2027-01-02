@@ -1,0 +1,30 @@
+/// The turn with which something at `at` shows its front (+z) to the camera, with its top up.
+///
+///     p.sign(kit.Sign { at: wolf.head, turn: kit.turn_to_eye(wolf.head, p.camera, false), text: "Grey Paw" })
+///
+/// `upright`: it only turns about the vertical, like a tree. Otherwise it also leans, like a name plate seen from above.
+/// Only for drawing: `step` must not ask for it. For a flat thing, `casts: false` mostly looks better.
+namespace kit
+
+/// Too short to have a heading of its own, as `Vec3.unit`.
+priv const EYE_SHORT: f32 = 0.000001
+
+/// The turn with which something at `at` shows its front (+z) to the camera, with its top up. `upright`: it only turns
+/// about the vertical, like a tree. Otherwise it also leans, like a name plate seen from above.
+pub fn turn_to_eye(at: Vec3, camera: Camera, upright: bool = true) -> Turn {
+    if !at.is_finite() || !camera.at.is_finite() || !camera.ahead.is_finite() { return Turn {} }
+    let d = camera.at.minus(at)
+    if !d.is_finite() { return Turn {} }
+    let across = d.level().length()
+    let yaw = if across > EYE_SHORT {
+        std.f32.atan2(d.x, d.z)
+    } else {
+        let ahead = camera.ahead.level()
+        if ahead.length() > EYE_SHORT { std.f32.atan2(-camera.ahead.x, -camera.ahead.z) } else { 0.0 }
+    }
+    if !yaw.is_finite() { return Turn {} }
+    if upright { return turn_about(UP, yaw) }
+    let tilt = -std.f32.atan2(d.y, across)
+    if !tilt.is_finite() { return Turn {} }
+    turn_about(RIGHT, tilt).then(turn_about(UP, yaw)).tidy()
+}

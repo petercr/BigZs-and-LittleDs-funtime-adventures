@@ -1,0 +1,125 @@
+/// Only show a silhouette behind another body, never through its own front.
+namespace plain
+
+const MARKS: u32 = 280
+const XRAY_SHADER: u32 = 281
+const XRAY: u32 = 282
+const XRAY_SKIN_SHADER: u32 = 283
+const XRAY_SKIN: u32 = 284
+
+priv const MARK_MASK_SHADER: u32 = 285
+priv const MARK_MASK: u32 = 286
+priv const SKIN_MASK_SHADER: u32 = 287
+priv const SKIN_MASK: u32 = 288
+priv const MARK_IDS: u32 = 289
+priv const MARK_GROUP: u32 = 299
+
+fn mark_slot() -> render.VertexSlot { render.VertexSlot { stride: 16, per_instance: true, attrs: [(15, 0, .F32x4)] } }
+
+/// The picture order lets all parts of a model find the same colour even after sorting by shape and shadow.
+fn mark_colour(mut bytes: std.bytes.Bytes, mark: Option<kit.Color>) {
+    let c = (mark ?? kit.Color {}).light()
+    let id = (bytes.len() / 16 + 1).to_f32()
+    let _ = put(mut bytes, [c.x, c.y, c.z, id])
+}
+
+fn Painter.mark_pipelines(mut p: Painter, code: str, layout: u32, slots: [render.VertexSlot], skin: bool) {
+    let mask = if skin { SKIN_MASK_SHADER } else { MARK_MASK_SHADER }
+    let colour = if skin { XRAY_SKIN_SHADER } else { XRAY_SHADER }
+    p.out.shader(mask, code.replace("fn visible_id(", "fn fs("))
+    p.out.shader(colour, code.replace("fn silhouette(", "fn fs("))
+    p.out.pipeline(if skin { SKIN_MASK } else { MARK_MASK }, render.Pipeline { shader: mask, layouts: [layout],
+        slots: [s.clone() for s in slots], targets: [.Rgba8], depth: .Some(.GreaterEqual), depth_write: false, cull: 0 })
+    p.out.pipeline(if skin { XRAY_SKIN } else { XRAY }, render.Pipeline { shader: colour, layouts: [layout, ONE_LAYOUT],
+        slots: [s.clone() for s in slots], targets: [.Rgba16Float], depth: .Some(.Less), depth_write: false, blend: 1, cull: 0 })
+}
+
+fn Painter.prepare_marks(mut p: Painter) {
+    if p.marked_things { return }
+    p.marked_things = true
+    p.mark_pipelines("$FRAME_WGSL$WIND_WGSL$XRAY_WGSL$XRAY_THING_WGSL", FRAME_LAYOUT, [corner_slot(), thing_slot(), mark_slot()], false)
+}
+
+priv fn Painter.fit_marks(mut p: Painter) {
+    if p.mark_size == p.inner { return }
+    if p.mark_size.0 > 0 {
+        p.out.free(MARK_GROUP)
+        p.out.free(MARK_IDS)
+    }
+    p.mark_size = p.inner
+    p.out.texture(MARK_IDS, p.inner.0, p.inner.1, 1, 1, .Rgba8, render.TARGET | render.SAMPLED)
+    p.out.group(MARK_GROUP, ONE_LAYOUT, [(.Texture, MARK_IDS), (.Sampler, SMOOTH)])
+}
+
+/// Whether anybody shows through walls, on their own feet or carried. The carried come after the others, in the marks as in `Cast.pose`.
+fn marked_actors(picture: kit.Picture) -> bool { (picture.actors.any { a => a.highlight.is_some() }) || (picture.actors_on.any { h => h.carried.highlight.is_some() }) }
+
+struct MarkedPart {
+    group: u32, corners: u32, skin: u32, list: u32, offset: u32, indices: u32,
+    count: u32, first: u32, actor: u32
+}
+
+fn Painter.xray<O: Others>(mut p: Painter, others: O, picture: kit.Picture, camera: View, draws: [Draw], panes: [Draw], lenses: [Draw], seen: [bool], whose: [u64], marked: bool) {
+    let meshes: Vec<(u32, u32)> = []
+    if marked {
+        for d in draws { marked_meshes(d, picture, seen, whose, mut meshes) }
+        for d in panes { marked_meshes(d, picture, seen, whose, mut meshes) }
+        for d in lenses { marked_meshes(d, picture, seen, whose, mut meshes) }
+    }
+    let parts: Vec<MarkedPart> = if p.marked_figures { others.marked_parts(camera, picture) } else { [] }
+    let figures = !parts.is_empty()
+    let things = !meshes.is_empty()
+    if !figures && !things { return }
+    if things { p.prepare_marks() }
+    p.fit_marks()
+    let actors = if figures { (picture.actors.len() + picture.actors_on.len()).to_u32() } else { 0u32 }
+    let count = actors + (if things { picture.things.len().to_u32() } else { 0u32 })
+    if count > p.mark_room {
+        if p.mark_room > 0 { p.out.free(MARKS) }
+        p.mark_room = count + count / 2
+        p.out.buffer(MARKS, 16 * p.mark_room.to_u64(), render.VERTEX)
+    }
+    let colors = std.bytes.Bytes.with_capacity(16 * count.to_u64())
+    if figures {
+        for a in picture.actors { mark_colour(mut colors, a.highlight) }
+        for h in picture.actors_on { mark_colour(mut colors, h.carried.highlight) }
+    }
+    if things { for t in picture.things { mark_colour(mut colors, t.highlight) } }
+    p.out.write_buffer(MARKS, 0, colors.view_of())
+    // Both passes use the same poses and instance numbers. Leave scene depth intact.
+    for mask in [true, false] {
+        let target = if mask { render.ColorTarget { texture: MARK_IDS, clear: .Some([0.0, 0.0, 0.0, 0.0]) } } else { render.ColorTarget { texture: LIGHT } }
+        p.out.pass(1, [target], .Some(render.DepthTarget { texture: DEPTH }))
+        if things {
+            p.out.use_pipeline(if mask { MARK_MASK } else { XRAY })
+            p.out.use_group(0, FRAME_GROUP)
+            if !mask { p.out.use_group(1, MARK_GROUP) }
+            for (mesh, i) in meshes {
+                p.out.vertices(1, THINGS, i * THING_BYTES)
+                p.out.vertices(2, MARKS, (actors + whose[i.to_u64()].to_u32()) * 16)
+                p.mesh_draw(mesh, 1, 0)
+            }
+        }
+        if figures {
+            p.out.use_pipeline(if mask { SKIN_MASK } else { XRAY_SKIN })
+            p.out.use_group(0, parts[0].group)
+            if !mask { p.out.use_group(1, MARK_GROUP) }
+            for d in parts {
+                p.out.vertices(0, d.corners, 0)
+                p.out.vertices(1, d.skin, 0)
+                p.out.vertices(2, d.list, d.offset)
+                p.out.vertices(3, MARKS, d.actor * 16)
+                p.out.indices(d.indices, 0)
+                p.out.draw_indexed(d.count, 1, d.first, 0, 0)
+            }
+        }
+        p.out.end_pass()
+    }
+}
+
+priv fn marked_meshes(d: Draw, picture: kit.Picture, seen: [bool], whose: [u64], mut meshes: Vec<(u32, u32)>) {
+    for i in d.first..d.first + d.count {
+        let k = i.to_u64()
+        if seen[k] && picture.things[whose[k]].highlight.is_some() { meshes.push((d.mesh, i)) }
+    }
+}

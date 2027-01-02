@@ -1,0 +1,93 @@
+/// Short lines for what one would hear. The game shows them where it asks for the sound, also when the page is muted.
+///
+///     s.play(.Own(GLASS), kit.How {})
+///     let _ = g.heard.show(kit.Caption { tag: GLASS, text: "[Glass breaks]", left: 150 })
+///
+///     g.heard.step()                                   // once a step, before new lines
+///     p.words.box(.Bottom, 0.0, 4.0, 80.0, 22.0, 1.0, kit.rgb(0x000000).faded(0.65))
+///     let y = 6.0
+///     for line in g.heard.lines() {
+///         p.words.paragraph(.Bottom, 0.0, y, 76.0, 4.0, kit.rgb(0xEFE8D8), line.text)
+///         y += 4.5
+///     }
+///
+/// Say what it is and where it comes from, and keep it for at least two seconds. Drawing stays with the game.
+namespace kit
+
+/// One line. The same tag again renews it and doesn't add one.
+@derive(Eq, Show)
+pub struct Caption {
+    /// What it stands for.
+    pub tag: u32
+    pub text: str
+    /// Steps that it stays.
+    pub left: u32
+    /// A higher one stays when there is no room for all.
+    pub rank: u32 = 0
+}
+
+/// At most so many lines at a time.
+@derive(Eq, Show)
+pub struct Captions { priv most: u64, priv lines: Vec<Caption> }
+
+priv fn most_of(most: u64) -> u64 {
+    if most == 0 { 1 } else if most > 8 { 8 } else { most }
+}
+
+/// At most so many lines at a time, 1 to 8.
+pub fn captions(most: u64) -> Captions {
+    Captions { most: most_of(most), lines: [] }
+}
+
+priv fn Captions.find(c: Captions, tag: u32) -> Option<u64> {
+    c.lines.view_of().find_index({ line => line.tag == tag })
+}
+
+/// Lowest rank among the lines that are there. Only when there is at least one.
+priv fn Captions.lowest(c: Captions) -> u32 {
+    let n = c.lines[0].rank
+    for i in 1..c.lines.len() {
+        if c.lines[i].rank < n { n = c.lines[i].rank }
+    }
+    n
+}
+
+/// False: there was no room for it.
+pub fn Captions.show(mut c: Captions, move line: Caption) -> bool {
+    if line.left == 0 || line.text.is_empty() {
+        c.hide(line.tag)
+        return false
+    }
+    if c.find(line.tag) is .Some(i) {
+        c.lines[i] = line
+        return true
+    }
+    if c.lines.len() < c.most {
+        c.lines.push(line)
+        return true
+    }
+    let low = c.lowest()
+    if line.rank < low { return false }
+    // oldest of the lowest rank: first in the row, so nothing later jumps unless it is the one that goes
+    let .Some(i) = c.lines.view_of().find_index({ x => x.rank == low }) else { return false }
+    let _ = c.lines.remove(i) catch { _ => return false }
+    c.lines.push(line)
+    true
+}
+
+pub fn Captions.hide(mut c: Captions, tag: u32) {
+    c.lines.retain { x => x.tag != tag }
+}
+
+/// Once a step, before new lines are shown.
+pub fn Captions.step(mut c: Captions) {
+    for line in mut c.lines {
+        if line.left > 0 { line.left -= 1 }
+    }
+    c.lines.retain { x => x.left > 0 }
+}
+
+/// The lines that are there, the oldest first.
+pub fn Captions.lines(c: Captions) -> Vec<Caption> { c.lines.clone() }
+
+pub fn Captions.clear(mut c: Captions) { c.lines.clear() }

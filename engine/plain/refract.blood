@@ -1,0 +1,133 @@
+/// The lit picture, just before glass. Only the first warp or lens needs a copy.
+namespace plain
+
+priv const BACKDROP: u32 = 249
+priv const BACKDROP_GROUP: u32 = 250
+priv const COPY_SHADER: u32 = 251
+priv const COPY_LIGHT: u32 = 252
+priv const BEND_SHADER: u32 = 253
+priv const BEND_GLASS: u32 = 254
+priv const BEND_BOTH: u32 = 255
+priv const WARP_SHADER: u32 = 256
+priv const WARP: u32 = 257
+priv const PATCHES: u32 = 258
+priv const BACKDROP_LAYOUT: u32 = 259
+priv const MOST_WARPS: u32 = 64
+
+/// Share the instance buffer and culling with ordinary things, without writing depth or casting shadows.
+fn Painter.lenses(mut p: Painter, picture: kit.Picture, bending: [(u64, u32)], first: u32, mut bytes: std.bytes.Bytes,
+        mut blocks: Vec<Block>, mut whose: Vec<u64>, mut whose_mesh: Vec<u32>) -> Vec<Draw> {
+    let draws: Vec<Draw> = []
+    for (i, mesh) in bending {
+        let t = picture.things[i]
+        let m = mesh.to_u64()
+        // This finish takes the place of metal in the instance.
+        t.metal = t.refract.clamp(0.0, 1.0)
+        if !thing_bytes(mut bytes, t, picture.camera.at) { p.says("Glass on thing $i has a bad place, size, turn or glow. Use finite numbers.") ; continue }
+        let blown = if p.blows[m] { wind_reach(picture.wind, t.sway) } else { 0.0 }
+        blocks.push(blown_block(t, p.boxes[m], blown))
+        whose.push(i)
+        if p.want_inspect { whose_mesh.push(mesh) }
+        p.last_counts[m] += 1
+        draws.push(Draw { mesh, first: first + draws.len().to_u32(), casting: 0, count: 1 })
+    }
+    draws
+}
+
+fn Painter.prepare_glass(mut p: Painter) {
+    if p.glass_ready { return }
+    p.glass_ready = true
+    p.out.layout(BACKDROP_LAYOUT, [.Texture, .Sampler, .Texture])
+    p.out.shader(COPY_SHADER, COPY_LIGHT_WGSL)
+    p.out.pipeline(COPY_LIGHT, render.Pipeline { shader: COPY_SHADER, layouts: [ONE_LAYOUT], targets: [.Rgba16Float], cull: 0 })
+    p.out.shader(BEND_SHADER, "$FRAME_WGSL$WIND_WGSL${sun.WGSL}$AIR_WGSL$REFRACT_WGSL$BEND_GLASS_WGSL")
+    let spec = render.Pipeline { shader: BEND_SHADER, layouts: [FRAME_LAYOUT, p.light.layout(), DEPTH_LAYOUT, BACKDROP_LAYOUT], slots: [corner_slot(), thing_slot()], targets: [.Rgba16Float], depth_write: false }
+    p.out.pipeline(BEND_GLASS, spec)
+    spec.cull = 0
+    p.out.pipeline(BEND_BOTH, spec)
+    p.out.shader(WARP_SHADER, "$FRAME_WGSL${sun.WGSL}$AIR_WGSL$REFRACT_WGSL$WARP_WGSL")
+    let patch = render.VertexSlot { stride: 32, per_instance: true, attrs: [(0, 0, .F32x4), (1, 16, .F32x4)] }
+    p.out.pipeline(WARP, render.Pipeline { shader: WARP_SHADER, layouts: [FRAME_LAYOUT, p.light.layout(), DEPTH_LAYOUT, BACKDROP_LAYOUT], slots: [patch], targets: [.Rgba16Float], cull: 0, depth_write: false })
+}
+
+fn Painter.fit_backdrop(mut p: Painter) {
+    if p.backdrop_wide == p.inner.0 && p.backdrop_high == p.inner.1 { return }
+    if p.backdrop_wide > 0 {
+        p.out.free(BACKDROP_GROUP)
+        p.out.free(BACKDROP)
+    } else {
+        p.out.buffer(PATCHES, MOST_WARPS.to_u64() * 32, render.VERTEX)
+    }
+    p.backdrop_wide = p.inner.0
+    p.backdrop_high = p.inner.1
+    p.out.texture(BACKDROP, p.inner.0, p.inner.1, 1, 1, .Rgba16Float, render.SAMPLED | render.TARGET)
+    p.out.group(BACKDROP_GROUP, BACKDROP_LAYOUT, [(.Texture, BACKDROP), (.Sampler, SMOOTH), (.Texture, AROUND)])
+}
+
+fn Painter.refract(mut p: Painter, picture: kit.Picture, camera: View, lenses: [Draw]) {
+    let patches = std.bytes.Bytes.new()
+    // Keep the nearest visible patches, retaining picture order at equal distance.
+    let near: Vec<(f32, u64)> = []
+    let right = picture.camera.right()
+    let full = MOST_WARPS.to_u64()
+    for i in 0..picture.warps.len() {
+        let w = picture.warps[i]
+        if w.radius <= 0.0 || w.tall <= 0.0 || w.strength <= 0.0 { continue }
+        if !camera.sees(Block { middle: w.at, halves: [right.times(w.radius), picture.camera.up.times(w.radius * w.tall), kit.Vec3 {}] }) { continue }
+        let at = w.at.minus(picture.camera.at)
+        let distance = at.dot(at)
+        if near.len() == full && distance >= near[full - 1].0 { continue }
+        let spot = 0u64
+        while spot < near.len() && near[spot].0 <= distance { spot += 1 }
+        if near.len() < full { near.push((distance, i)) }
+        let j = near.len() - 1
+        while j > spot {
+            let prior = near[j - 1]
+            near[j] = prior
+            j -= 1
+        }
+        near[spot] = (distance, i)
+    }
+    // Paint from far to near without reversing ties.
+    near.sort_by { (a: (f32, u64), b: (f32, u64)) -> std.Ordering =>
+        if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { a.1.cmp(b.1) } }
+    let count = 0u32
+    for (_, index) in near {
+        let w = picture.warps[index]
+        let at = w.at.minus(picture.camera.at)
+        let phase = w.speed * picture.time * (if picture.calm { 0.2 } else { 1.0 })
+        if !put(mut patches, [at.x, at.y, at.z, w.radius, w.tall, w.strength.clamp(0.0, 1.0), phase, if w.kind == kit.WarpKind.Lens { 1.0 } else { 0.0 }]) {
+            p.says("A warp has a bad size, speed or place. Use finite numbers.")
+            continue
+        }
+        count += 1
+    }
+    if count == 0 && lenses.is_empty() { return }
+    p.prepare_glass()
+    p.fit_backdrop()
+    if count > 0 { p.out.write_buffer(PATCHES, 0, patches.view_of()) }
+    p.out.pass(1, [render.ColorTarget { texture: BACKDROP, clear: .Some([0.0, 0.0, 0.0, 1.0]) }], .None)
+    p.out.use_pipeline(COPY_LIGHT)
+    p.out.use_group(0, LIGHT_GROUP)
+    p.out.draw(3, 1, 0, 0)
+    p.out.end_pass()
+    // DEPTH is read both here and at the bent sample. It cannot be an attachment as well.
+    p.out.pass(1, [render.ColorTarget { texture: LIGHT }], .None)
+    p.out.use_group(0, FRAME_GROUP)
+    p.out.use_group(1, p.light.group())
+    p.out.use_group(2, DEPTH_GROUP)
+    p.out.use_group(3, BACKDROP_GROUP)
+    if !lenses.is_empty() {
+        p.out.vertices(1, THINGS, 0)
+        for d in lenses {
+            p.out.use_pipeline(if p.both[d.mesh.to_u64()] { BEND_BOTH } else { BEND_GLASS })
+            p.mesh_draw(d.mesh, d.count, d.first)
+        }
+    }
+    if count > 0 {
+        p.out.use_pipeline(WARP)
+        p.out.vertices(0, PATCHES, 0)
+        p.out.draw(6, count, 0, 0)
+    }
+    p.out.end_pass()
+}

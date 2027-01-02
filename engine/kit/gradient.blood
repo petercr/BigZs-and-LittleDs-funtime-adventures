@@ -1,0 +1,51 @@
+/// A colour that changes in several stages. Mixes as `Color.mix` does.
+///
+///     fire: kit.gradient([
+///         kit.ColorStop { at: 0.0, color: kit.rgb(0xFFF6D0) },
+///         kit.ColorStop { at: 0.3, color: kit.rgb(0xFFB030) },
+///         kit.ColorStop { at: 1.0, color: kit.rgb(0x401008).faded(0.0) },
+///     ])
+///     let color = g.fire.at(spark.age / 1.5)
+namespace kit
+
+/// A colour at a place from 0 to 1.
+@derive(Copy, Eq, Show)
+pub struct ColorStop { pub at: f32, pub color: Color }
+
+@derive(Eq, Show)
+pub struct Gradient { priv stops: Vec<ColorStop> }
+
+/// Equal places keep the order they were given in.
+priv fn sort_stops(stops: [ColorStop]) -> Vec<ColorStop> {
+    let keyed: Vec<(u64, ColorStop)> = []
+    for i in 0..stops.len() {
+        if stops[i].at.is_finite() { keyed.push((i, stops[i])) }
+    }
+    keyed.sort_by { (a: (u64, ColorStop), b: (u64, ColorStop)) -> std.Ordering =>
+        if a.1.at < b.1.at { .Less } else if a.1.at > b.1.at { .Greater } else { a.0.cmp(b.0) }
+    }
+    let sorted: Vec<ColorStop> = []
+    for k in keyed { sorted.push(k.1) }
+    sorted
+}
+
+pub fn gradient(stops: [ColorStop]) -> Gradient { Gradient { stops: sort_stops(stops) } }
+
+/// The colour at this place. Before the first stop or after the last, that stop's colour.
+pub fn Gradient.at(g: Gradient, k: f32) -> Color {
+    if g.stops.is_empty() { return Color { r: 255, g: 255, b: 255 } }
+    let t = if k.is_nan() { 0.0 } else { k }
+    let first = g.stops[0]
+    if g.stops.len() == 1 { return first.color }
+    if t < first.at { return first.color }
+    let last = g.stops[g.stops.len() - 1]
+    if t > last.at { return last.color }
+    for i in 0..(g.stops.len() - 1) {
+        let a = g.stops[i]
+        let b = g.stops[i + 1]
+        if a.at == b.at { continue }
+        if t == a.at { return a.color }
+        if t < b.at { return a.color.mix(b.color, (t - a.at) / (b.at - a.at)) }
+    }
+    last.color
+}

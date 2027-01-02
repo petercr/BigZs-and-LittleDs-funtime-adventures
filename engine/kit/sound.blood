@@ -120,6 +120,8 @@ pub fn Sound.scatter(mut s: Sound, what: Like, a_second: f32, how: How, spread: 
 }
 /// How much faster a sound is played to be so many half tones higher: 12 is an octave, -12 one down.
 pub fn semitones(up: f32) -> f32 { (2.0f32).pow(up / 12.0) }
+/// The loudness for so many decibels: 0 is as it was made, -6 about half the swing, -80 and below silence.
+pub fn decibels(db: f32) -> f32 { if db <= -80.0 { 0.0 } else { (10.0f32).pow(db / 20.0) } }
 /// Loudness of a mixer channel for this step (0 silent to 1 full). A step that doesn't call it means 1.
 /// The last call for a channel in a step counts, and it does not count toward the 64-sound step limit.
 pub fn Sound.mix(mut s: Sound, channel: Channel, loud: f32) {
@@ -355,6 +357,24 @@ priv fn strew(a_second: f32, steps: u32) -> str {
     let (s, all) = (Sound.new(about("t")), "")
     for _ in 0..steps { s.clear() ; s.scatter(.Click, a_second, How {}, Spread { side: 0.5 }) ; all.push(s.lines()) }
     all
+}
+test "decibels: each row of the table, and louder with each step from -79 to 0" {
+    assert decibels(0.0) == 1.0
+    assert (decibels(-6.0206) - 0.5).abs() < 0.0001
+    assert (decibels(-12.0) - 0.2512).abs() < 0.0001
+    assert (decibels(-20.0) - 0.1).abs() < 0.0001
+    assert decibels(-80.0) == 0.0
+    assert decibels(-81.0) == 0.0
+    assert decibels(-1000.0) == 0.0
+    assert decibels(-std.f32.INFINITY) == 0.0
+    assert (decibels(6.0) - 2.0).abs() < 0.01
+    assert decibels(std.f32.NAN).is_nan()
+    let prev = 0.0f32
+    for i in 0..80u32 {
+        let v = decibels(-79.0 + i.to_f32())
+        assert v > prev
+        prev = v
+    }
 }
 test "scatter strews as many a second as it says, uneven, and the same each time" {
     let hour = strew(30.0, 3600)

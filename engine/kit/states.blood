@@ -1,0 +1,80 @@
+/// A table of when a figure goes from one state to the next. Blood's `enum` and `match` do small cases well; below
+/// about four states a game needs nothing more.
+///
+///     const STAND: u32 = 0
+///     const WALK: u32 = 1
+///     const STRIKE: u32 = 2
+///     const ON_HIT: u32 = 1
+///     const ON_DONE: u32 = 2
+///
+///     mind: kit.states(STAND, [
+///         kit.StateRule { from: .Some(STAND), on: ON_HIT, to: STRIKE },
+///         kit.StateRule { from: .Some(WALK), on: ON_HIT, to: STRIKE },
+///         kit.StateRule { from: .Some(STRIKE), on: ON_DONE, to: STAND },
+///     ])
+///
+///     let signals: Vec<u32> = []
+///     if i.pressed(HIT) { signals.push(ON_HIT) }
+///     // `done_once` stays true at the end of the clip, so ask it only in this state
+///     if g.mind.now == STRIKE && g.fox.done_once("strike", 0.7) { signals.push(ON_DONE) }
+///     let change = g.mind.step(signals)
+///     if change is .Some(c) && c.to == STRIKE { g.fox.again("strike") }
+///     match g.mind.now { STRIKE => g.fox.play_once("strike"), WALK => g.fox.play("walk"), _ => g.fox.play("stand") }
+namespace kit
+
+/// One line of the table: in state `from`, when `on` comes, go to `to`.
+@derive(Copy, Eq, Show)
+pub struct StateRule {
+    /// `.None`: from every state.
+    pub from: Option<u32> = .None
+    pub on: u32
+    pub to: u32
+    /// Only after so many steps in the state.
+    pub least: u32 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub struct StateChange { pub from: u32, pub to: u32, pub on: u32 }
+
+@derive(Eq, Show)
+pub struct States {
+    pub now: u32
+    /// Whole steps in this state. It stops counting at the largest number.
+    pub steps: u32 = 0
+    priv rules: Vec<StateRule> = []
+}
+
+pub fn states(start: u32, rules: [StateRule]) -> States {
+    States { now: start, rules: rules.to_vec() }
+}
+
+/// There at once, without a rule: after a restart or a loaded save.
+pub fn States.put(mut s: States, state: u32) {
+    s.now = state
+    s.steps = 0
+}
+
+/// Once a step, with all that happened in it. At most one change.
+pub fn States.step(mut s: States, signals: [u32]) -> Option<StateChange> {
+    for i in 0..s.rules.len() {
+        let r = s.rules[i]
+        if !rule_fits(s.now, s.steps, r, signals) { continue }
+        let from = s.now
+        s.now = r.to
+        s.steps = 0
+        return .Some(StateChange { from, to: r.to, on: r.on })
+    }
+    if s.steps < std.u32.MAX { s.steps += 1 }
+    .None
+}
+
+priv fn rule_fits(now: u32, steps: u32, r: StateRule, signals: [u32]) -> bool {
+    if steps < r.least { return false }
+    if r.from is .Some(from) {
+        if from != now { return false }
+    } else if r.to == now {
+        return false
+    }
+    for sig in signals { if sig == r.on { return true } }
+    false
+}

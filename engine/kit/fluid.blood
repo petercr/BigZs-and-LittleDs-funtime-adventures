@@ -1,0 +1,67 @@
+/// Water, mud and lava as the rules see them: how high they stand, where they flow, how well they carry.
+///
+///     let lake = kit.water_plane(0.0, kit.Vec3 {})          // everywhere below y = 0, like `Picture.sea`
+///     let river = kit.Fluid { current: kit.vec3(1.5, 0.0, 0.0), ..kit.water_pool(bed, -0.3) }
+///     let bog = kit.swamp_pool(pit, 0.0, 3.0)
+///     if kit.fluid_at([lake, river], at) is .Some(water) { water.surface_y, water.current }
+///
+/// `kit.Swim` moves a walker in them. They draw nothing, and the game decides what a tag does.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct Fluid {
+    /// Where it is. None: everywhere below its surface. What sticks out above the surface is dry.
+    pub bounds: Option<Solid> = .None
+    /// How high it stands, metres in the world. May rise and fall while the game runs.
+    pub surface_y: f32 = 0.0
+    /// Metres a second. It carries along what floats; a part up or down lifts or pulls under.
+    pub current: Vec3 = Vec3 {}
+    /// How strongly it lifts what is all the way under, metres a second, each second. Above the walker's gravity one floats, below it
+    /// one sinks.
+    pub buoyancy: f32 = 28.0
+    /// How quickly it takes on a new speed, a second: 4.5 is water, 11 thick mud. Counts between 2 and 60.
+    pub drag: f32 = 4.5
+    /// Above 0 it is a bog. It holds from the first step on, and pulls down at `sink_pull / drag` metres a second.
+    pub sink_pull: f32 = 0.0
+    /// Metres a second at most, against the fluid.
+    pub swim_speed: f32 = 3.8
+    pub tag: u32 = 0
+}
+
+/// Everywhere below `surface_y`.
+pub fn water_plane(surface_y: f32, current: Vec3) -> Fluid { Fluid { surface_y, current } }
+/// Water in a basin, up to `surface_y` or to the top of `volume`, whichever is lower.
+pub fn water_pool(volume: Solid, surface_y: f32) -> Fluid { Fluid { bounds: .Some(volume), surface_y } }
+/// A bog. With a pull of 3 the feet sink a metre in under four seconds.
+pub fn swamp_pool(volume: Solid, surface_y: f32, sink_pull: f32) -> Fluid {
+    Fluid { bounds: .Some(volume), surface_y, sink_pull, drag: 11.0, swim_speed: 1.2 }
+}
+
+/// The fluid at a place. Of several, the one that stands highest. Ask a little below something that floats.
+/// Its `surface_y` is where it really ends, also when the basin is lower.
+pub fn fluid_at(fluids: [Fluid], at: Vec3) -> Option<Fluid> { fluid_round(fluids, at, 0.0) }
+
+/// The same for somebody whose feet are at `feet`. On the floor of a basin rounding may put the feet outside, so look a
+/// little above them, but never above the surface.
+priv fn fluid_round(fluids: [Fluid], feet: Vec3, above: f32) -> Option<Fluid> {
+    let best: Option<Fluid> = .None
+    let highest = feet.y
+    for f in fluids {
+        let top = f.top()
+        if !(top > highest) { continue }
+        if f.bounds is .Some(b) {
+            if !b.holds(feet.plus(UP.times(above.min((top - feet.y) * 0.5)))) { continue }
+        }
+        highest = top
+        best = .Some(Fluid { surface_y: top, ..f })
+    }
+    best
+}
+
+/// Where it ends. A surface that is no number is no fluid.
+priv fn Fluid.top(f: Fluid) -> f32 {
+    if !f.surface_y.is_finite() { return -std.f32.INFINITY }
+    let .Some(b) = f.bounds else { return f.surface_y }
+    let (_, high) = b.bounds()
+    if high.y < f.surface_y { high.y } else { f.surface_y }
+}

@@ -49,15 +49,12 @@ fn walk_pipelines(mut p: Painter) {
     let thing = THING_WGSL.replace("@vertex fn vs(", "@vertex fn stiff(").replace("@fragment fn fs(", "@fragment fn solid(")
     let view = "$CROWD_WGSL$CROWD_VIEW_WGSL"
     p.shader(WALK_SHADERS, "$FRAME_WGSL$WIND_WGSL${sun.WGSL}$AIR_WGSL$STUFF_WGSL$LAID_WGSL$thing$view$CROWD_LIGHT_WGSL")
-    let before = p.seen.is_some()
     for pass in [0u32, 4] {
-        let depth = before && pass == 0
+        let depth = pass == 0
         p.pipeline(WALK_PASSES + pass, render.Pipeline { shader: WALK_SHADERS, layouts: [CROWD_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(if depth { .GreaterEqual } else { .Greater }), depth_write: !depth, cull: 0 })
     }
-    if before {
-        p.shader(WALK_SHADERS + 1, "$FRAME_WGSL${lens.NORMAL_WGSL}$view$CROWD_FORM_WGSL")
-        p.pipeline(WALK_PASSES + 1, render.Pipeline { shader: WALK_SHADERS + 1, layouts: [CROWD_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(.Greater), cull: 0 })
-    }
+    p.shader(WALK_SHADERS + 1, "$FRAME_WGSL${lens.NORMAL_WGSL}$view$CROWD_FORM_WGSL")
+    p.pipeline(WALK_PASSES + 1, render.Pipeline { shader: WALK_SHADERS + 1, layouts: [CROWD_LAYOUT], slots: slots.clone(), targets: p.form_targets(), depth: .Some(.Greater), cull: 0 })
     for pass in [2u32, 3] {
         let shadow = if pass == 2 { sun.CAST_WGSL } else { LAMP_CAST_WGSL }
         p.shader(WALK_SHADERS + pass, "$shadow$CROWD_WGSL$CROWD_SHADE_WGSL")
@@ -218,6 +215,7 @@ fn Cast.march(mut c: Cast, mut q: kit.Picture, mut p: Painter) {
                 if depth < q.camera.near || rel.dot(right).abs() > half * c.aspect + radius || rel.dot(q.camera.up).abs() > half + radius { continue }
             }
             c.marches[k].walkers += 1
+            c.low = c.low.min(at.y - a.tall * c.marches[k].extent)
             let lift = ((h - 22.0) / 45.0).clamp(0.0, 1.0)
             let tint = a.color.light().times(1.0 + lift * 0.18)
             let fade = if edge > 0.0 { ((h / edge - 0.8) * 5.0).clamp(0.0, 1.0) } else { 1.0f32 }

@@ -28,7 +28,8 @@ pub enum PromptState { Active, Won, Lost }
 pub struct Combo {
     priv pattern: Vec<u32>
     priv gap: u32
-    priv at: u64 = 0
+    /// What was newly pressed at each of the last presses, the newest at the end: as many as the pattern is long, 0 where there was none.
+    priv last: Vec<u32>
     priv since: u32 = 0
 }
 
@@ -37,42 +38,33 @@ pub fn combo(pattern: [u32], gap_steps: u32) -> Combo {
     for a in pattern {
         if a < PROMPT_ACTIONS { kept.push(a) }
     }
-    Combo { pattern: kept, gap: gap_steps }
+    let last = Vec.filled(kept.len(), 0u32)
+    Combo { pattern: kept, gap: gap_steps, last }
 }
 
 priv fn newly_held(i: Input) -> u32 { i.now.held & (i.before ^ std.u32.MAX) }
 
-priv fn only_action(newly: u32, action: u32) -> bool {
-    action < PROMPT_ACTIONS && newly == (1u32 << action)
-}
-
 /// Returns `true` on the exact step the final action in `pattern` is newly pressed,
-/// then resets so the sequence can be entered again. Pressing a wrong action resets progress
-/// (unless it matches `pattern[0]`, which immediately starts a fresh attempt at index 1).
+/// then resets so the sequence can be entered again. The last presses count: a wrong one breaks the
+/// sequence, but a press too many at its beginning doesn't. Of several actions pressed in one step, as by a
+/// key that two actions share, the one that the pattern wants counts.
 pub fn Combo.step(mut c: Combo, i: Input) -> bool {
     if c.pattern.is_empty() { return false }
     let newly = newly_held(i)
-    if c.at > 0 {
-        if c.since < std.u32.MAX { c.since += 1 }
-        if c.since > c.gap { c.at = 0 ; c.since = 0 }
-    }
+    if c.since < std.u32.MAX { c.since += 1 }
     if newly == 0 { return false }
-    if only_action(newly, c.pattern[c.at]) {
-        c.at += 1
-        c.since = 0
-        if c.at == c.pattern.len() {
-            c.at = 0
-            return true
-        }
-        return false
-    }
+    if c.since > c.gap { c.reset() }
     c.since = 0
-    c.at = if only_action(newly, c.pattern[0]) { 1 } else { 0 }
-    false
+    let n = c.pattern.len()
+    for k in 1..n { c.last[k - 1] = c.last[k] }
+    c.last[n - 1] = newly
+    for k in 0..n { if c.last[k] & (1u32 << c.pattern[k]) == 0 { return false } }
+    c.reset()
+    true
 }
 
 pub fn Combo.reset(mut c: Combo) {
-    c.at = 0
+    for k in 0..c.last.len() { c.last[k] = 0 }
     c.since = 0
 }
 

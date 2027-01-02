@@ -35,6 +35,26 @@ priv fn Painter.make_sign_room(mut p: Painter) {
     p.out.pipeline(SIGN_PIPELINE, render.Pipeline { shader: SIGN_SHADER, layouts: [FRAME_LAYOUT, p.light.layout(), SIGN_LAYOUT], slots: [quad], targets: [.Rgba16Float], depth: .Some(.Greater), depth_write: false, cull: 1, blend: 1 })
 }
 
+/// A sign on a joint may reach into view even when the figure is outside it.
+/// Letters of a fixed size may also reach past the panel.
+fn Sight.sees_sign(view: Sight, s: kit.Sign, at: kit.Vec3, facing: kit.Turn) -> bool {
+    let turn = facing.tidy()
+    let right = turn.apply(kit.RIGHT)
+    let up = turn.apply(kit.UP)
+    if view.sees(Block { middle: at, halves: [right.times(s.wide * 0.5), up.times(s.high * 0.5), kit.Vec3 {}] }) { return true }
+    if !(s.size > 0.0) || s.color.a == 0 { return false }
+    let (cols, most, rows) = (0u64, 0u64, 1u64)
+    for c in s.text.chars() {
+        if c == 13 { continue }
+        if c == 10 { rows += 1 ; cols = 0 ; continue }
+        cols += 1
+        if cols > most { most = cols }
+    }
+    let wide = most.to_f32() * (s.size * SIGN_ADVANCE)
+    let high = s.size + (rows - 1).to_f32() * (s.size * SIGN_LEAD)
+    most > 0 && view.sees(Block { middle: at, halves: [right.times(wide * 0.5), up.times(high * 0.5), kit.Vec3 {}] })
+}
+
 /// Splits a sign's text into lines of atlas cell indices (0 space, 1..94 ASCII 33..126, 95 `°`; unknown scalars become `?`, cell 31).
 priv fn sign_lines(text: str) -> Vec<Vec<u32>> {
     let lines: Vec<Vec<u32>> = [[]]

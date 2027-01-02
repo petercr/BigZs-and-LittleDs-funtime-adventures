@@ -1,0 +1,96 @@
+/// A game's texts in several languages. The game asks for a key, and a check names every line that has no translation.
+///
+///     let t = kit.phrases("en", [
+///         kit.Phrase { key: "menu.play", lang: "en", text: "Play" },
+///         kit.Phrase { key: "menu.play", lang: "es", text: "Jugar" },
+///     ])
+///     p.words.text(.Middle, 0.0, 0.0, 5.0, kit.rgb(0xFFFFFF), g.t.say("menu.play"))
+///     s.text("lang", g.t.lang())
+///     if saved.text("lang", 16) is .Some(lang) { let _ = g.t.speak(lang) }
+namespace kit
+
+/// One line in one language.
+@derive(Eq, Show)
+pub struct Phrase { pub key: str, pub lang: str, pub text: str }
+
+/// A game's texts. One language is chosen at a time.
+pub struct Phrases {
+    priv chosen: str
+    priv all: Vec<Phrase>
+    /// First text for each language and key. Empty keys and languages are left out.
+    priv by: Map<str, str>
+}
+
+priv fn mark(lang: str, key: str) -> str { "${lang}\n${key}" }
+
+/// `lang` is the one that is chosen first.
+pub fn phrases(lang: str, all: [Phrase]) -> Phrases {
+    let kept: Vec<Phrase> = []
+    let by: Map<str, str> = Map.new()
+    for p in all {
+        kept.push(p.clone())
+        if p.key.is_empty() || p.lang.is_empty() { continue }
+        let slot = mark(p.lang, p.key)
+        if !by.contains(slot) { by.insert(slot.clone(), p.text.clone()) }
+    }
+    Phrases { chosen: lang.clone(), all: kept, by }
+}
+
+/// Takes another language. False: no line has it, and all stays as it was.
+pub fn Phrases.speak(mut t: Phrases, lang: str) -> bool {
+    if lang.is_empty() { return false }
+    let found = false
+    for p in t.all {
+        if p.lang == lang { found = true ; break }
+    }
+    if !found { return false }
+    t.chosen = lang.clone()
+    true
+}
+
+pub fn Phrases.lang(t: Phrases) -> str { t.chosen.clone() }
+
+/// All languages in the table, in the order in which they first come up. For a menu.
+pub fn Phrases.langs(t: Phrases) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in t.all {
+        if p.lang.is_empty() { continue }
+        if !out.contains(p.lang) { out.push(p.lang.clone()) }
+    }
+    out
+}
+
+/// The line in the chosen language, or None.
+pub fn Phrases.find(t: Phrases, key: str) -> Option<str> {
+    if key.is_empty() { return .None }
+    t.by.get_cloned(mark(t.chosen, key))
+}
+
+/// The same for drawing. A line that isn't there comes as `[menu.play]`, so that one sees it.
+pub fn Phrases.say(t: Phrases, key: str) -> str { t.find(key) ?? "[$key]" }
+
+/// What is wrong with the table, a sentence each. Empty: every key has one text in every language.
+pub fn Phrases.wrong(t: Phrases) -> Vec<str> {
+    let out: Vec<str> = []
+    let keys: Vec<str> = []
+    let langs: Vec<str> = []
+    let seen = Set.new<str>()
+    for p in t.all {
+        if p.key.is_empty() { out.push("A line has no key.") }
+        if p.lang.is_empty() { out.push("A line has no language.") }
+        if p.key.is_empty() || p.lang.is_empty() { continue }
+        if !keys.contains(p.key) { keys.push(p.key.clone()) }
+        if !langs.contains(p.lang) { langs.push(p.lang.clone()) }
+        if !seen.insert(mark(p.lang, p.key)) {
+            out.push("Key \"${p.key}\" is there twice in language \"${p.lang}\".")
+        }
+    }
+    for key in keys {
+        for lang in langs {
+            if !seen.contains(mark(lang, key)) {
+                out.push("Key \"$key\" has no text in language \"$lang\".")
+            }
+        }
+    }
+    out
+}

@@ -460,13 +460,7 @@ pub fn Ways.from(w: Ways, at: Vec3) -> Vec3 {
 fn Ways.way_and_far(w: Ways, at: Vec3) -> (Vec3, Option<f32>) {
     let .Some(n) = w.under(at, true) else { return (Vec3 {}, .None) }
     let (way, sees) = w.goes(at, n)
-    let (far, to) = (w.spots[n.to_u64()].far.to_f32() * w.cell * 0.1, w.goal.minus(at).level())
-    // Of a goal on the corner of its cell one misses the cell. A hair before it one doesn't.
-    if !sees && far - w.cell * 1.5 <= to.length() {
-        let before = w.goal.minus(to.unit().times(0.01))
-        sees = w.straight(at, vec3(before.x, w.spots[w.at.to_u64()].at.y, before.z), n)
-    }
-    (way, .Some(if sees { to.length() } else { far }))
+    (way, .Some(if sees { w.goal.minus(at).level().length() } else { w.spots[n.to_u64()].far.to_f32() * w.cell * 0.1 }))
 }
 /// The way from here, on spot `n`, and whether nothing is between here and the goal.
 priv fn Ways.goes(w: Ways, at: Vec3, n: u32) -> (Vec3, bool) {
@@ -493,12 +487,15 @@ priv fn Ways.straight(w: Ways, from: Vec3, to: Vec3, n: u32) -> bool {
     let go = to.minus(from).level()
     if (to.y - y).abs() > 4.0 { return false }
     let (sx, sz) = (if go.x < 0.0 { -1i32 } else { 1 }, if go.z < 0.0 { -1i32 } else { 1 })
-    // how much of the way it is to the next cell on each side, and from there to the one after it
+    // how much of the way it is to the next cell on each side, and from there to the one after it. However small a slant is, it may lead over an edge
     let (bx, bz) = (w.from_x + (x + (if sx > 0 { 1 } else { 0 })).to_f32() * w.cell, w.from_z + (z + (if sz > 0 { 1 } else { 0 })).to_f32() * w.cell)
-    let (tx, tz) = (if go.x.abs() > 0.00001 { (bx - from.x) / go.x } else { 1.0e9 }, if go.z.abs() > 0.00001 { (bz - from.z) / go.z } else { 1.0e9 })
-    let (ax, az) = (if go.x.abs() > 0.00001 { w.cell / go.x.abs() } else { 1.0e9 }, if go.z.abs() > 0.00001 { w.cell / go.z.abs() } else { 1.0e9 })
+    let (tx, tz) = (if go.x != 0.0 { (bx - from.x) / go.x } else { 1.0e9 }, if go.z != 0.0 { (bz - from.z) / go.z } else { 1.0e9 })
+    let (ax, az) = (if go.x != 0.0 { w.cell / go.x.abs() } else { 1.0e9 }, if go.z != 0.0 { w.cell / go.z.abs() } else { 1.0e9 })
     for _ in 0..400u32 {
         if x == ex && z == ez { return (to.y - y).abs() <= w.step_high() }
+        // a goal on the edge of its cell: one leaves the cell in the same moment as one gets there, and would never find it
+        if x == ex { tx = 1.0e9 }
+        if z == ez { tz = 1.0e9 }
         // through a corner: both cells beside it have to be free as well
         if (tx - tz).abs() < 0.0001 {
             for (cx, cz) in [(x + sx, z), (x, z + sz)] { if w.open_at(cx, cz, y).is_none() { return false } }

@@ -1,0 +1,127 @@
+/// One step of a menu: which entry is lit, accept and cancel. The game keeps the texts and draws them.
+///
+///     let m = kit.menu(1, [true, g.has_save, true])
+///     match m.step(on, kit.MenuKeys { dy: if i.pressed(DOWN) { 1 } else if i.pressed(UP) { -1 } else { 0 }, accept: i.pressed(USE), cancel: i.pressed(BACK) }) {
+///         .Chosen(k) => g.pick(k)
+///         .Cancelled => g.paused = false
+///         .Moved => s.play(.Click, kit.How {})
+///         .Nothing => {}
+///     }
+namespace kit
+
+/// One step of a menu.
+@derive(Copy, Eq, Show)
+pub enum MenuPick { Nothing, Moved, Chosen(u64), Cancelled }
+
+/// What the player pressed in this step. Give it edges (`i.pressed(..)`), not held keys.
+@derive(Copy, Eq, Show)
+pub struct MenuKeys {
+    /// 1 right, -1 left.
+    pub dx: i32 = 0
+    /// 1 down, -1 up.
+    pub dy: i32 = 0
+    pub accept: bool = false
+    pub cancel: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Menu {
+    pub cols: u64 = 1
+    priv chosen: Option<u64> = .None
+}
+
+priv fn cols_of(cols: u64) -> u64 { if cols == 0 { 1 } else { cols } }
+
+/// The first enabled entry at or after `start`, wrapping in reading order.
+priv fn next_enabled(enabled: [bool], start: u64) -> Option<u64> {
+    let n = enabled.len()
+    if n == 0 { return .None }
+    let i = start % n
+    for k in 0..n {
+        let at = (i + k) % n
+        if enabled[at] { return .Some(at) }
+    }
+    .None
+}
+
+/// Next enabled entry in reading order, wrapping, not the one we stand on.
+priv fn step_read(from: u64, enabled: [bool], forward: bool) -> Option<u64> {
+    let n = enabled.len()
+    if n == 0 || from >= n { return .None }
+    for k in 1..n {
+        let i = if forward { (from + k) % n } else { (from + n - k) % n }
+        if enabled[i] { return .Some(i) }
+    }
+    .None
+}
+
+/// Next enabled entry in this column, wrapping, skipping rows that have no cell here.
+priv fn step_col(from: u64, n: u64, cols: u64, enabled: [bool], down: bool) -> Option<u64> {
+    if from >= n || cols == 0 { return .None }
+    let col = from % cols
+    let rows = (n - 1 - col) / cols + 1
+    let row = from / cols
+    for k in 1..rows {
+        let next_row = if down { (row + k) % rows } else { (row + rows - k) % rows }
+        let i = col + next_row * cols
+        if i < n && enabled[i] { return .Some(i) }
+    }
+    .None
+}
+
+/// Begins on the first enabled entry. `enabled` has one flag for each entry, row by row.
+pub fn menu(cols: u64, enabled: [bool]) -> Menu {
+    Menu { cols: cols_of(cols), chosen: next_enabled(enabled, 0) }
+}
+
+/// Lights the next enabled entry when the current one is gone or disabled. True when the lit entry changed.
+priv fn Menu.mend(mut m: Menu, enabled: [bool]) -> bool {
+    let n = enabled.len()
+    if n == 0 {
+        let changed = m.chosen.is_some()
+        m.chosen = .None
+        return changed
+    }
+    if m.chosen is .Some(i) && i < n && enabled[i] { return false }
+    let start = match m.chosen {
+        .Some(i) => if i < n { (i + 1) % n } else { 0 }
+        .None => 0
+    }
+    let next = next_enabled(enabled, start)
+    let changed = m.chosen != next
+    m.chosen = next
+    changed
+}
+
+pub fn Menu.step(mut m: Menu, enabled: [bool], keys: MenuKeys) -> MenuPick {
+    let cols = cols_of(m.cols)
+    let mended = m.mend(enabled)
+    if keys.cancel { return .Cancelled }
+    if keys.accept {
+        if !mended {
+            if m.chosen is .Some(i) && i < enabled.len() && enabled[i] { return .Chosen(i) }
+        }
+        return .Nothing
+    }
+    let .Some(from) = m.chosen else { return .Nothing }
+    if keys.dy != 0 {
+        let .Some(to) = step_col(from, enabled.len(), cols, enabled, keys.dy > 0) else { return .Nothing }
+        m.chosen = .Some(to)
+        return .Moved
+    }
+    if keys.dx != 0 && cols > 1 {
+        let .Some(to) = step_read(from, enabled, keys.dx > 0) else { return .Nothing }
+        m.chosen = .Some(to)
+        return .Moved
+    }
+    .Nothing
+}
+
+/// For a mouse that rests on an entry. False: there is no such entry, or it is disabled.
+pub fn Menu.select(mut m: Menu, enabled: [bool], index: u64) -> bool {
+    if index >= enabled.len() || !enabled[index] { return false }
+    m.chosen = .Some(index)
+    true
+}
+
+pub fn Menu.selected(m: Menu) -> Option<u64> { m.chosen }

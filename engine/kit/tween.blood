@@ -1,0 +1,170 @@
+/// A number that goes from 0 to 1 in so many steps, and back if you like.
+///
+///     lift: kit.tween(60, .Smooth)                 // in `start`: one second up
+///     g.lift.back = true
+///     g.lift.runs = 0                              // up and down for ever
+///
+///     let _ = g.lift.step()                        // in `step`
+///     g.level[1] = kit.block(from.mix(to, g.lift.at(1.0)), size)
+///
+///     let at = from.mix(to, g.lift.at(p.between))  // in `draw`
+///
+/// A lift people stand on has to move its solid in `step`, with `at(1.0)`. `at` changes nothing.
+namespace kit
+
+/// A number that goes from 0 to 1 in so many steps, and back if you like.
+@derive(Copy, Eq, Show)
+pub struct Tween {
+    /// Steps of one run. 0 counts as 1.
+    pub long: u32
+    pub ease: Ease = Ease.Smooth
+    /// Steps before the first run.
+    pub delay: u32 = 0
+    /// How many runs. There and back again are 2. 0: for ever.
+    pub runs: u32 = 1
+    /// Every second run goes back from 1 to 0. Without it each run begins at 0 again.
+    pub back: bool = false
+    priv waited: u32 = 0
+    priv at: u32 = 0
+    priv before: u32 = 0
+    priv homeward: bool = false
+}
+
+pub fn tween(long: u32, ease: Ease) -> Tween { Tween { long, ease } }
+
+priv fn Tween.span(t: Tween) -> u64 { if t.long == 0 { 1 } else { t.long.to_u64() } }
+
+/// Steps of one full cycle: `span`, or `2 * span` with `back`.
+priv fn Tween.period(t: Tween) -> u64 {
+    let span = t.span()
+    if t.back { span * 2 } else { span }
+}
+
+/// Total steps of a finite tween, in `u64`. 0 when it runs for ever.
+priv fn Tween.end_pos(t: Tween) -> u64 { t.span() * t.runs.to_u64() }
+
+priv fn Tween.place(t: Tween, pos: u32) -> u32 {
+    let last = if t.runs == 0 { t.period() } else { t.end_pos() }
+    std.num.min(pos.to_u64(), last).to_u32()
+}
+
+/// Raw 0..1 along the runs, before easing. The way back is `1 - k` of that run.
+priv fn Tween.raw_f32(t: Tween, p: f32) -> f32 {
+    if !p.is_finite() || p <= 0.0 { return 0.0 }
+    let span = t.span().to_f32()
+    if span <= 0.0 { return 0.0 }
+    if t.back {
+        let cycle = span * 2.0
+        let m = p - (p / cycle).floor() * cycle
+        let into = if m == 0.0 { cycle } else { m }
+        if into <= span { into / span } else { 1.0 - (into - span) / span }
+    } else {
+        let m = p - (p / span).floor() * span
+        if m == 0.0 { 1.0 } else { m / span }
+    }
+}
+
+priv fn Tween.eased(t: Tween, pos: u32) -> f32 { t.ease.at(t.raw_f32(pos.to_f32())) }
+
+priv fn Tween.arrived(mut t: Tween) {
+    t.waited = if t.delay == std.u32.MAX { t.delay } else { t.delay + 1 }
+}
+
+/// Once a step. True exactly in the step in which it arrives for good.
+pub fn Tween.step(mut t: Tween) -> bool {
+    if t.is_done() { t.before = t.place(t.at) ; t.at = t.place(t.at) ; return false }
+    if t.waited < t.delay {
+        t.before = t.at
+        if t.homeward {
+            t.arrived()
+            t.at = 0
+            t.before = 0
+            return true
+        }
+        t.waited += 1
+        return false
+    }
+    if t.homeward && t.runs == 0 && t.at <= 1 {
+        let last = t.place(std.u32.MAX)
+        // Without a return trip, jump from the first step to the last.
+        if !t.back && (t.at == 1 || last == 1) {
+            t.at = last
+            t.before = last
+            return false
+        }
+        // Zero already counted as the end of the last round.
+        if t.at == 0 {
+            t.at = last - 1
+            t.before = if t.back { last } else { t.at }
+            return false
+        }
+    }
+    if t.homeward && t.at == 0 {
+        t.arrived()
+        t.at = 0
+        t.before = 0
+        return true
+    }
+    let end = t.end_pos()
+    let period = t.period()
+    if t.homeward {
+        t.before = t.at
+        t.at -= 1
+        if t.runs != 0 && t.at == 0 {
+            t.arrived()
+            t.before = 0
+            return true
+        }
+        return false
+    }
+    let next = t.at.to_u64() + 1
+    if t.runs != 0 && next >= end {
+        let to = if end > std.u32.MAX.to_u64() { std.u32.MAX } else { end.to_u32() }
+        t.before = to
+        t.at = to
+        return true
+    }
+    if t.runs == 0 && period > 0 && next > period {
+        t.at = 1
+        t.before = if t.back { 0 } else { 1 }
+        return false
+    }
+    t.before = t.at
+    t.at = next.to_u32()
+    false
+}
+
+/// For `draw`: `door.at(p.between)`. It changes nothing.
+pub fn Tween.at(t: Tween, between: f32) -> f32 {
+    let k = if between.is_finite() { between.clamp(0.0, 1.0) } else { 1.0 }
+    if t.is_done() { return t.eased(t.place(t.at)) }
+    let from = t.place(t.before)
+    let to = t.place(t.at)
+    let adj = if to >= from { to - from == 1 } else { from - to == 1 }
+    if !adj { return t.eased(to) }
+    let p = from.to_f32() + (to.to_f32() - from.to_f32()) * k
+    t.ease.at(t.raw_f32(p))
+}
+
+/// Turns round where it is: a door that is told to close while it opens.
+pub fn Tween.reverse(mut t: Tween) { t.homeward = !t.homeward }
+
+pub fn Tween.restart(mut t: Tween) {
+    t.waited = 0
+    t.at = 0
+    t.before = 0
+    t.homeward = false
+}
+
+pub fn Tween.is_done(t: Tween) -> bool {
+    if t.waited < t.delay { return false }
+    if t.runs == 0 {
+        return t.homeward && t.at == 0 && t.delay > 0 && t.waited > t.delay
+    }
+    if t.homeward {
+        t.at == 0 && (t.before != 0 || t.waited > t.delay)
+    } else {
+        let end = t.end_pos()
+        end > 0 && t.place(t.at).to_u64() >= end
+    }
+}

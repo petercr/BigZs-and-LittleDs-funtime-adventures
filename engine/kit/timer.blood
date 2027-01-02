@@ -1,0 +1,52 @@
+/// Counts steps down. `0` left: it stands still.
+///
+///     let door = kit.timer(kit.steps_of(3.0))     // once, in three seconds
+///     let shot = kit.timer(kit.steps_of(0.5), true)
+///     if g.door.step() { g.shut = true }
+///     if g.shot.step() { g.fire() }
+///
+/// One number: a door, a fuse, a shot. `Statuses` for effects on somebody, `Cues` for a scene.
+namespace kit
+
+/// Counts steps down. `0` left: it stands still.
+@derive(Copy, Eq, Show)
+pub struct Timer {
+    /// Steps from one end to the next.
+    pub every: u32
+    pub left: u32
+    pub repeat: bool = false
+    pub paused: bool = false
+}
+
+/// Runs from now on: `kit.timer(kit.steps_of(3.0))`.
+pub fn timer(steps: u32, repeat: bool = false) -> Timer {
+    Timer { every: steps, left: steps, repeat }
+}
+
+/// Once a step. True exactly in the step in which it ends.
+pub fn Timer.step(mut t: Timer) -> bool {
+    if t.paused || t.left == 0 { return false }
+    t.left -= 1
+    if t.left > 0 { return false }
+    if t.repeat && t.every > 0 { t.left = t.every }
+    true
+}
+
+/// From the beginning again, with the same length. It also ends a pause.
+pub fn Timer.restart(mut t: Timer) {
+    t.left = t.every
+    t.paused = false
+}
+
+/// Stands still and never ends, until `restart`.
+pub fn Timer.stop(mut t: Timer) { t.left = 0 }
+
+/// Something is left and it isn't paused.
+pub fn Timer.running(t: Timer) -> bool { t.left > 0 && !t.paused }
+
+/// How much of it is over, 0 to 1, for a bar.
+pub fn Timer.part(t: Timer) -> f32 {
+    if t.every == 0 || t.left == 0 { return 1.0 }
+    if t.left >= t.every { return 0.0 }
+    (t.every - t.left).to_f32() / t.every.to_f32()
+}

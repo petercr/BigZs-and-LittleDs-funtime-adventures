@@ -12,6 +12,7 @@ Parts of ORC BLOOD are taken over from works by others and written anew in Blood
 | Barlow Semi Condensed SemiBold, a font | `cli/web/letters.ttf` | SIL Open Font License 1.1 |
 | Hash without Sine by David Hoskins | only in the git history of `kit/plain/sky.wgsl` | MIT |
 | Bloodshot at commit `90a73d9`: its mesher, thinner, noise, distances and vectors, copied, cut down, and changed in `decimate.blood`, `mesh3d.blood`, `small.blood`, `sdf3d_mc.blood` and `sdf_grid.blood`; the others of its files are `perlin.blood`, `sdf3d_mc_table.blood`, `sdf3d_ops.blood` and `transform3d.blood` | the nine files named on the left, in `carve/`. They never get into a game | MIT |
+| Bloodlathe at commit `18f1665` (github.com/Sstobo/bloodlathe): how sides are settled against each other, blown up inside their outlines and laid on as paint, after `studio/bloodlathe/spin/` (`cameras.blood`, `solid.blood`, `paint.blood`), written anew and changed | `carve/drawn.blood`. It never gets into a game | MIT |
 | Blood 0.0.23 (`blood guide effects`, earlier example in git history) | `docs/blood.md` | MIT |
 
 Not in this repo, but inside every game: Blood's standard library and its package `image` (MIT, Anomaly; the notices come with the compiler). The compiler fetches `image`, and `package.lock` pins it.
@@ -372,6 +373,32 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 MIT License
 
 Copyright (c) 2026 Anomaly
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Bloodlathe
+
+```text
+MIT License
+
+Copyright (c) 2026 the Bloodlathe authors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

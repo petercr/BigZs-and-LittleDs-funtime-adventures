@@ -1,0 +1,82 @@
+/// Places at even distances along the way of something.
+///
+///     for at in g.dust.step(g.cart.at) { let _ = g.marks.stamp(at, g.cart.velocity, DUST, false) }
+///
+/// Hand in the same place while it rests, or trembling adds up. After a jump, `g.dust.jump_to(g.cart.at)`.
+namespace kit
+
+/// More than this in one step is a jump and no travel.
+priv const SPACING_MOST: u64 = 64
+
+/// Places at even distances along the way of something.
+@derive(Copy, Eq, Show)
+pub struct Spacing {
+    /// Metres from one place to the next.
+    pub every: f32
+    priv last: Option<Vec3> = .None
+    priv gone: f32 = 0.0
+}
+
+pub fn spacing(every: f32) -> Spacing { Spacing { every } }
+
+priv fn spacing_none() -> Vec<Vec3> { Vec.new<Vec3>() }
+
+priv fn Spacing.begin(mut s: Spacing, at: Vec3) {
+    s.last = .Some(at)
+    s.gone = 0.0
+}
+
+/// Once a step, with the place where it is now. Gives the places that it passed in this step, in order: mostly none or one.
+pub fn Spacing.step(mut s: Spacing, at: Vec3) -> Vec<Vec3> {
+    if !at.is_finite() { return spacing_none() }
+    let .Some(from) = s.last else {
+        s.begin(at)
+        return spacing_none()
+    }
+    if !s.every.is_finite() || s.every <= 0.0 {
+        s.last = .Some(at)
+        s.gone = 0.0
+        return spacing_none()
+    }
+    let span = at.far_from(from)
+    if !span.is_finite() {
+        s.begin(at)
+        return spacing_none()
+    }
+    if span == 0.0 { return spacing_none() }
+    // A shorter interval must not stamp a second time along the old path.
+    if s.gone >= s.every { s.gone = std.f32.rem_euclid(s.gone, s.every) }
+    let cover = s.gone + span
+    if !cover.is_finite() {
+        s.begin(at)
+        return spacing_none()
+    }
+    let n_f = (cover / s.every).floor()
+    if !n_f.is_finite() || n_f > SPACING_MOST.to_f32() {
+        s.begin(at)
+        return spacing_none()
+    }
+    let n = n_f.to_u64()
+    if n > SPACING_MOST {
+        s.begin(at)
+        return spacing_none()
+    }
+    let out: Vec<Vec3> = []
+    let first = s.every - s.gone
+    for i in 0..n {
+        let d = first + i.to_f32() * s.every
+        let t = (d / span).clamp(0.0, 1.0)
+        out.push(from.mix(at, t))
+    }
+    s.gone = cover - n.to_f32() * s.every
+    if !(s.gone > 0.0) { s.gone = 0.0 }
+    if s.gone >= s.every { s.gone = 0.0 }
+    s.last = .Some(at)
+    out
+}
+
+/// It is somewhere else now and didn't travel there.
+pub fn Spacing.jump_to(mut s: Spacing, at: Vec3) {
+    if !at.is_finite() { return }
+    s.begin(at)
+}

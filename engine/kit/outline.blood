@@ -1,0 +1,55 @@
+/// Whether a point lies inside a flat shape, given by its corners in order, either way round. The last corner joins the first.
+///
+///     if kit.in_outline((g.hero.at.x, g.hero.at.z), SWAMP) { slow = 0.4 }
+///
+/// On the screen, in the hundredths of `p.words` from the middle, with `.mouse(.Point).even()`:
+///
+///     let here = (i.now.point_x * 50.0, -i.now.point_y * 50.0)
+///
+/// A point on an edge or a corner is inside. A shape that crosses itself: what is covered twice counts as outside; avoid that.
+/// Games that don't use it stay as they are.
+namespace kit
+
+/// Whether a point lies inside a flat shape, given by its corners in order, either way round. The last corner joins the first.
+pub fn in_outline(point: (f32, f32), corners: [(f32, f32)]) -> bool {
+    let (px, py) = point
+    if !px.is_finite() || !py.is_finite() { return false }
+    let n = corners.len()
+    if n < 3 { return false }
+    for c in corners {
+        if !c.0.is_finite() || !c.1.is_finite() { return false }
+    }
+    let (px, py) = (px.to_f64(), py.to_f64())
+    let hits: u64 = 0
+    for i in 0..n {
+        let (ax, ay) = (corners[i].0.to_f64(), corners[i].1.to_f64())
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        let (bx, by) = (corners[j].0.to_f64(), corners[j].1.to_f64())
+        if outline_on_edge(px, py, ax, ay, bx, by) { return true }
+        if outline_crosses(px, py, ax, ay, bx, by) { hits += 1 }
+    }
+    hits % 2 == 1
+}
+
+/// Collinear and between the ends, in `f64` so an `f32` point on an `f32` edge is exact.
+priv fn outline_on_edge(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> bool {
+    let (abx, aby) = (bx - ax, by - ay)
+    let (apx, apy) = (px - ax, py - ay)
+    if abx * apy - aby * apx != 0.0 { return false }
+    outline_between(px, ax, bx) && outline_between(py, ay, by)
+}
+
+priv fn outline_between(p: f64, a: f64, b: f64) -> bool {
+    if a <= b { p >= a && p <= b } else { p >= b && p <= a }
+}
+
+/// A ray to the right meets this edge: lower end counts, upper end does not, so a corner is not two.
+priv fn outline_crosses(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> bool {
+    let ay_up = ay > py
+    let by_up = by > py
+    if ay_up == by_up { return false }
+    let dy = by - ay
+    let left = (px - ax) * dy
+    let right = (bx - ax) * (py - ay)
+    if dy > 0.0 { left < right } else { left > right }
+}

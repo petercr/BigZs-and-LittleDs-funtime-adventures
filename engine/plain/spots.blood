@@ -1,0 +1,50 @@
+/// A cone uses the first layer of the six kept for its lamp.
+namespace plain
+
+@derive(Copy)
+struct Spot {
+    way: kit.Vec3 = kit.Vec3 {}
+    outer: f32 = -2.0
+    inner: f32 = 0.0
+    beam: f32 = 0.0
+    spread: f32 = 1.0
+}
+
+fn spot_of(l: kit.Lamp) -> Spot {
+    if !(l.cone > 0.0 && l.cone.is_finite() && l.way.is_finite() && l.soft.is_finite() && l.beam.is_finite()) { return Spot {} }
+    // A direction can be much too long or short to square.
+    let size = l.way.x.abs().max(l.way.y.abs()).max(l.way.z.abs())
+    if size == 0.0 { return Spot {} }
+    let way = kit.vec3(l.way.x / size, l.way.y / size, l.way.z / size).unit()
+    let half = l.cone.clamp(0.05, 2.6) * 0.5
+    let outer = half.cos()
+    let inner = (half * (1.0 - l.soft.clamp(0.0, 1.0))).cos().max(outer + 0.0001)
+    Spot { way, outer, inner, beam: l.beam.clamp(0.0, 1.0), spread: half.sin() / outer }
+}
+
+/// The same choice of up as in spot_place, also when looking straight down.
+fn Spot.axes(s: Spot) -> (kit.Vec3, kit.Vec3, kit.Vec3) {
+    let right = s.way.cross(if s.way.y.abs() > 0.99 { kit.RIGHT } else { kit.UP }).unit()
+    (right, right.cross(s.way), s.way)
+}
+
+/// Keep the offsets of the main view and the screen cameras alike.
+fn put_cones(mut frame: std.bytes.Bytes, lamps: [Light]) {
+    for i in 0..LAMPS {
+        let s = if i < lamps.len() { lamps[i].spot } else { Spot {} }
+        let _ = put(mut frame, [s.way.x, s.way.y, s.way.z, s.outer])
+    }
+    for i in 0..LAMPS {
+        let s = if i < lamps.len() { lamps[i].spot } else { Spot {} }
+        let _ = put(mut frame, [s.inner, s.beam, s.spread, 0.0])
+    }
+}
+
+/// What the two shaders call in a game without `cones`. WGSL doesn't mind where a function stands, so these or the real ones go at the end.
+const NO_SPOTS: str = "fn spot_map(i: u32, p: vec3f) -> vec4f { return vec4f(0.0); }\nfn spot_weight(i: u32, way: vec3f) -> f32 { return 1.0; }\n"
+const NO_SHAFTS: str = "fn shafts(way: vec3f, end: f32, first: f32) -> vec3f { return vec3f(0.0); }\n"
+
+const NO_SOFT: str = "fn soft_lamp(uv: vec2f, layer: i32, how: vec4f, near: f32, slope: f32, size: f32, texel: f32, narrow: f32) -> f32 { return 1.0; }\n"
+
+/// Before the first shader.
+fn Painter.has_cones(mut p: Painter) { p.spots = SPOT_WGSL.clone() ; p.shafts = "$SPOT_WGSL$SHAFT_WGSL" }

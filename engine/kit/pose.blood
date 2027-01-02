@@ -1,0 +1,46 @@
+/// Where something is and how it is turned, without a size. Write a group once around its own middle
+/// and put it wherever you want.
+///
+///     fn table(mut p: kit.Picture, here: kit.Pose) {
+///         p.add(kit.Thing { shape: .Box, at: here.point(kit.vec3(0.0, 0.75, 0.0)), size: kit.vec3(1.6, 0.06, 0.8), turn: here.turn })
+///         p.lamp(here.point(kit.vec3(0.5, 1.2, 0.0)), kit.rgb(0xFFD9A0), 4.0, 1.0)
+///     }
+///     table(mut p, kit.pose(kit.vec3(-2.0, 0.0, -4.0), kit.Turn {}))
+///     table(mut p, kit.pose(kit.vec3(2.0, 0.0, -4.0), kit.turn_about(kit.UP, kit.degrees(90.0))))
+///
+/// A solid for the same part is `kit.block(here.point(middle), size).turned(here.turn)`, with its yaw left at 0.
+/// `Pose {}` changes nothing. Size stays on each thing.
+namespace kit
+
+/// Where something is and how it is turned, without a size.
+@derive(Copy, Eq, Show)
+pub struct Pose {
+    pub at: Vec3 = Vec3 {}
+    /// One long, as every turn of the kit.
+    pub turn: Turn = Turn {}
+}
+
+/// `turn` is made one long.
+pub fn pose(at: Vec3, turn: Turn) -> Pose {
+    Pose { at, turn: turn.tidy() }
+}
+
+/// From the group's own space into the world.
+pub fn Pose.point(p: Pose, local: Vec3) -> Vec3 {
+    p.turn.apply(local).plus(p.at)
+}
+
+/// From the world into the group's own space.
+pub fn Pose.unpoint(p: Pose, world: Vec3) -> Vec3 {
+    p.turn.back().apply(world.minus(p.at))
+}
+
+/// Where a part is that has the pose `local` in this group.
+pub fn Pose.child(p: Pose, local: Pose) -> Pose {
+    Pose { at: p.point(local.at), turn: local.turn.then(p.turn).tidy() }
+}
+
+/// Between two poses, for `draw`. `k` is 0 for `a` and 1 for `b`.
+pub fn Pose.mix(a: Pose, b: Pose, k: f32) -> Pose {
+    Pose { at: a.at.mix(b.at, k), turn: a.turn.mix(b.turn, k) }
+}

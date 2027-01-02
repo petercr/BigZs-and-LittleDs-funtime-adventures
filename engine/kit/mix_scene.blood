@@ -1,0 +1,77 @@
+/// How loud the four channels are together, and a fade from one mix to another.
+///
+///     // in `step`, every step, also while the game is paused
+///     let _ = g.mix.go(if g.paused { PAUSED } else if g.fight { FIGHT } else { CALM }, 45)
+///     g.mix.step(mut s)
+namespace kit
+
+/// How loud the four channels are together, 0 to 1 each.
+@derive(Copy, Eq, Show)
+pub struct MixScene {
+    pub sfx: f32 = 1.0
+    pub music: f32 = 1.0
+    pub dialogue: f32 = 1.0
+    pub ambient: f32 = 1.0
+}
+
+@derive(Copy, Eq, Show)
+pub struct MixFade {
+    priv from: MixScene
+    priv to: MixScene
+    priv at: u32
+    priv long: u32
+}
+
+priv fn hold_vol(x: f32) -> f32 { if x.is_finite() { x.clamp(0.0, 1.0) } else { 1.0 } }
+priv fn MixScene.held(s: MixScene) -> MixScene {
+    MixScene { sfx: hold_vol(s.sfx), music: hold_vol(s.music), dialogue: hold_vol(s.dialogue), ambient: hold_vol(s.ambient) }
+}
+priv fn MixScene.along(a: MixScene, b: MixScene, k: f32) -> MixScene {
+    MixScene {
+        sfx: a.sfx + (b.sfx - a.sfx) * k
+        music: a.music + (b.music - a.music) * k
+        dialogue: a.dialogue + (b.dialogue - a.dialogue) * k
+        ambient: a.ambient + (b.ambient - a.ambient) * k
+    }
+}
+
+/// Stands at this mix. A volume that is none or infinite counts as 1; others are held to 0..1.
+pub fn mix_fade(scene: MixScene) -> MixFade {
+    let scene = scene.held()
+    MixFade { from: scene, to: scene, at: 0, long: 0 }
+}
+
+/// On the way to `to` from what is heard now, in so many steps. False: a volume was no number, and nothing changed.
+/// The same mix it is on its way to, or already has, begins nothing anew, so a game may call this in every step.
+pub fn MixFade.go(mut f: MixFade, to: MixScene, steps: u32) -> bool {
+    if !(to.sfx.is_finite() && to.music.is_finite() && to.dialogue.is_finite() && to.ambient.is_finite()) { return false }
+    let to = MixScene {
+        sfx: to.sfx.clamp(0.0, 1.0)
+        music: to.music.clamp(0.0, 1.0)
+        dialogue: to.dialogue.clamp(0.0, 1.0)
+        ambient: to.ambient.clamp(0.0, 1.0)
+    }
+    if to == f.to { return true }
+    f.from = f.now()
+    f.to = to
+    f.at = 0
+    f.long = steps
+    true
+}
+
+/// What is heard now.
+pub fn MixFade.now(f: MixFade) -> MixScene {
+    if f.long == 0 || f.at >= f.long { return f.to }
+    if f.at == 0 { return f.from }
+    MixScene.along(f.from, f.to, f.at.to_f32() / f.long.to_f32())
+}
+
+/// Once in every step: goes one step on and sets the four channels. A step without this leaves them at 1.
+pub fn MixFade.step(mut f: MixFade, mut s: Sound) {
+    if f.long > 0 && f.at < f.long { f.at += 1 }
+    let m = f.now()
+    s.mix(.Sfx, m.sfx)
+    s.mix(.Music, m.music)
+    s.mix(.Dialogue, m.dialogue)
+    s.mix(.Ambient, m.ambient)
+}

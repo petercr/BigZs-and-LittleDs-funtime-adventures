@@ -23,7 +23,7 @@ After the instructions fade, the mini-map shows the remaining shells in gold and
 
 ## Work on the game
 
-Use the [ORC BLOOD](https://github.com/TheOrcDev/orc-blood) checkout beside this folder and Node 22 or newer. The project was built with ORC BLOOD 0.11.0, commit `87d5b6beb6d1`. The CLI selects Blood 0.0.26. From the game directory, run these commands separately.
+Use the [ORC BLOOD](https://github.com/TheOrcDev/orc-blood) checkout beside this folder and Node 22 or newer. The project uses ORC BLOOD 0.13.0, commit `22025079cc7e`. The CLI selects Blood 0.0.29. From the game directory, run these commands separately.
 
 ```sh
 node ../orc-blood/cli/orc.mjs doctor

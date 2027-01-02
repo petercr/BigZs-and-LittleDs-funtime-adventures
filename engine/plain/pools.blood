@@ -1,0 +1,65 @@
+/// One quad per pool. No shader or buffer until the first pool.
+namespace plain
+
+priv const POOL_SHADER: u32 = 260
+priv const POOL_PIPELINE: u32 = 261
+priv const POOLS: u32 = 262
+priv const POOL_BYTES: u32 = 64
+priv const MOST_POOLS: u64 = 64
+
+/// What the shaders of things and of the sea call in a game without `pools`, as in spots.blood.
+const NO_CAUSTICS: str = "fn caustic(place: vec3f, n: vec3f) -> vec3f { return vec3f(0.0); }\n"
+const NO_BELOW: str = "fn below(s: Spot, there: f32) -> vec4f { return vec4f(0.0, 0.0, 0.0, -1.0); }\n"
+
+fn Painter.prepare_pools(mut p: Painter) {
+    p.pool_room = true
+    p.out.shader(POOL_SHADER, "$FRAME_WGSL${sun.WGSL}$AIR_WGSL$POOL_WGSL")
+    let slot = render.VertexSlot { stride: POOL_BYTES, per_instance: true, attrs: [(0, 0, .F32x4), (1, 16, .F32x4), (2, 32, .F32x4), (3, 48, .F32x4)] }
+    p.out.pipeline(POOL_PIPELINE, render.Pipeline { shader: POOL_SHADER, layouts: [FRAME_LAYOUT, p.light.layout()], slots: [slot], targets: [.Rgba16Float], depth: .Some(.Greater), depth_write: false, cull: 0, blend: 1 })
+    p.out.buffer(POOLS, MOST_POOLS * POOL_BYTES.to_u64(), render.VERTEX)
+}
+
+fn Painter.paint_pools(mut p: Painter, picture: kit.Picture, view: View) {
+    if picture.pools.is_empty() { return }
+    let order: Vec<(f32, u64)> = Vec.with_capacity(picture.pools.len())
+    for i in 0..picture.pools.len() {
+        let s = picture.pools[i]
+        let at = s.at.minus(picture.camera.at)
+        if !(at.is_finite() && s.size.is_finite() && s.yaw.is_finite() && s.glow.is_finite() && s.waves.is_finite() && s.flow.is_finite()) {
+            p.says("Pool $i needs finite numbers. Check at, size, yaw, glow, waves and flow.")
+            continue
+        }
+        if s.size.x <= 0.0 || s.size.z <= 0.0 { continue }
+        // The waves change the light. The quad stays flat.
+        let (c, w) = (s.yaw.cos(), s.yaw.sin())
+        let across = kit.vec3(c, 0.0, -w).times(0.5 * s.size.x)
+        let along = kit.vec3(w, 0.0, c).times(0.5 * s.size.z)
+        if view.sees(Block { middle: s.at, halves: [across, kit.Vec3 {}, along] }) { order.push((at.dot(at), i)) }
+    }
+    if order.is_empty() { return }
+    // Blend far to near. Where two centres are equally far, keep the game's order.
+    order.sort_by { (a: (f32, u64), b: (f32, u64)) -> std.Ordering =>
+        if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { a.1.cmp(b.1) } }
+    let count = std.num.min(order.len(), MOST_POOLS)
+    let b = std.bytes.Bytes.with_capacity(count * POOL_BYTES.to_u64())
+    for k in (order.len() - count)..order.len() {
+        let s = picture.pools[order[k].1]
+        let at = s.at.minus(picture.camera.at)
+        let color = s.color.light()
+        let _ = put(mut b, [
+            at.x, at.y, at.z, if s.round { 1.0 } else { 0.0 },
+            s.size.x, s.size.z, s.yaw.cos(), s.yaw.sin(),
+            color.x, color.y, color.z, s.glow.clamp(0.0, 100.0),
+            s.flow.x, s.flow.z, s.waves.clamp(0.0, 1.0), 0.0,
+        ])
+    }
+    if !p.pool_room { p.prepare_pools() }
+    p.out.write_buffer(POOLS, 0, b.view_of())
+    p.out.pass(1, [render.ColorTarget { texture: LIGHT }], .Some(render.DepthTarget { texture: DEPTH }))
+    p.out.use_pipeline(POOL_PIPELINE)
+    p.out.use_group(0, FRAME_GROUP)
+    p.out.use_group(1, p.light.group())
+    p.out.vertices(0, POOLS, 0)
+    p.out.draw(6, count.to_u32(), 0, 0)
+    p.out.end_pass()
+}

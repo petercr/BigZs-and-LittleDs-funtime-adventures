@@ -24,7 +24,8 @@ priv const FIRM_FAR: f32 = 0.1
 
 @derive(Eq, Show)
 pub struct Focus {
-    /// So far beside the middle of the view a thing may be, radians. A phone held upright shows only some 18 degrees to each side.
+    /// So far beside the middle of the view a thing may be, radians. The chosen one may lie 5 degrees further out
+    /// before it is let go.
     pub wide: f32 = 0.6108652
     /// For a hero who is seen from outside: only the side counts, not up and down.
     pub flat: bool = false
@@ -35,6 +36,12 @@ pub struct Focus {
     priv looked: bool = false
 }
 pub fn focus() -> Focus { Focus {} }
+/// As `focus()`, but only what lies at most so many degrees beside the middle of the view: `focus: kit.Focus = kit.focus_within(13.0)`. 13 is for a
+/// phone held upright: it shows some 18 to each side, and the chosen one may lie 5 further out before it is let go.
+/// One call that leaves nothing out, so it can be the default of a field. A chain such as `kit.focus().within(..)` can't.
+pub fn focus_within(beside: f32) -> Focus { focus().within(degrees(beside)) }
+/// As `focus()`, for a hero who is seen from outside: `focus: kit.Focus = kit.focus_outside()`.
+pub fn focus_outside() -> Focus { focus().from_outside() }
 /// Narrower or wider than 35 degrees, in radians: `kit.focus().within(kit.degrees(15.0))`.
 pub fn Focus.within(move f: Focus, wide: f32) -> Focus { f.wide = wide ; f }
 /// For a hero who is seen from outside: see `flat`.

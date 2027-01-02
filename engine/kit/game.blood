@@ -13,16 +13,37 @@ pub trait Game {
     /// The files of its figures, .glb with a skeleton, below `assets/`: `["fox.glb"]`. A function of its own and not a part of `about`, because the
     /// compiler then leaves all that draws figures out of a game that has none.
     fn figures() -> Vec<str> { [] }
+    /// Whether it has things from `orc crack` that break (`kit.wreck`). As with `figures`, a game that doesn't say so has nothing of it to load.
+    fn breaks() -> bool { false }
     /// Up to four (file from figures, repeating clip) pairs for Picture.crowd.
     fn crowds() -> Vec<(str, str)> { [] }
+    /// Whether anything in it can look old (`wear` in kit.Picture and kit.Thing, or the stuff `.Plaster`): `fn wears() -> bool { true }`. A function of
+    /// its own for the same reason: a game that doesn't say so carries nothing of it.
+    fn wears() -> bool { false }
     /// Whether its things may look burnt, wet or frozen (`kit.Harm`). As with `figures`, a game that doesn't say so has nothing of it to load.
     fn harms() -> bool { false }
     /// Whether shapes of its own change while it runs (`Picture.update_mesh`). As with `figures`, a game that doesn't say so has nothing of it to load. ...
     fn meshes_change() -> bool { false }
     /// ... The same for marks on whatever is there (`Picture.decal`), ...
     fn decals() -> bool { false }
+    /// ... for lamps that shine in one direction (`Lamp.cone`), ...
+    fn cones() -> bool { false }
+    /// ... for lamps whose shadows soften (`Lamp.size`), ...
+    fn soft_shadows() -> bool { false }
+    /// ... for pools, and the sea from below or with moving sunlight on its bottom (`Picture.pool`, `Sea.below`, `Sea.caustics`), and waves on a beach (`Sea.surf`), ...
+    fn pools() -> bool { false }
+    /// ... for reflections that fit a room (`Reflect.room`), ...
+    fn rooms() -> bool { false }
     /// ... for other cameras on monitors (`Picture.screen`), ...
     fn monitors() -> bool { false }
+    /// ... for mirrors on walls (`Picture.mirror`; a wet floor needs no word), ...
+    fn wall_mirrors() -> bool { false }
+    /// ... for a soft background behind a held thing (`Picture.sharp_at`), ...
+    fn depth_of_field() -> bool { false }
+    /// ... for glass, lenses and hot air that bend the view (`refract` on a thing and `Picture.warp`), ...
+    fn refracts() -> bool { false }
+    /// ... for coloured shapes behind walls and for thermal vision (`highlight` and `heat` on a thing or an actor, `Picture.thermal`), ...
+    fn highlights() -> bool { false }
     /// ... and for colours and drops over the whole picture (`Picture.filter`).
     fn filters() -> bool { false }
     /// A new game. `level` is only for the picture: 0 low, 1 medium, 2 high.
@@ -472,6 +493,8 @@ pub fn Run.eye<G: Game>(mut r: Run<G>) -> Camera {
     if r.seen != r.steps + 1 { r.picture(1.0) }
     r.free ?? r.camera
 }
+/// The game's own camera in the last picture, also while a free one looks. Only for tools.
+pub fn Run.own_camera<G: Game>(r: Run<G>) -> Camera { r.camera }
 /// Whether the player wants less motion: `p.calm` from the next picture on. The steps never hear of it.
 pub fn Run.calm<G: Game>(mut r: Run<G>, on: bool) {
     r.calm = on
@@ -494,21 +517,47 @@ priv fn unsaid(what: str, word: str) -> str { "The picture $what, and the game d
 pub fn Run.picture<G: Game>(mut r: Run<G>, between: f32) -> Picture {
     let p = r.preview(between)
     r.note(p.mend(r.camera))
+    if !G.breaks() && p.broken { r.note("The picture has a thing that breaks, and the game doesn't say so. Write fn breaks() -> bool { true } into its impl kit.Game.") }
     // asked like this the compiler leaves all of it out where there are none
-    if !G.figures().is_empty() { r.note(p.mend_figures()) } else if p.crowds.len() + p.actors.len() + p.held.len() + p.borne.len() + p.sprites_on.len() + p.sweeps.len() + p.lines.len() > 0 {
+    if !G.figures().is_empty() { r.note(p.mend_figures()) } else if p.crowds.len() + p.actors.len() + p.actors_on.len() + p.held.len() + p.borne.len() + p.sprites_on.len() + p.signs_on.len() + p.sweeps.len() + p.lines.len() > 0 {
         r.note("The picture has a figure, and the game's `figures` names none. Name its file there: fn figures() -> Vec<str> { [\"fox.glb\"] }.")
         p.actors.clear()
         p.crowds.clear()
         p.held.clear()
+        p.actors_on.clear()
         p.borne.clear()
         p.sprites_on.clear()
+        p.signs_on.clear()
         p.sweeps.clear()
         p.lines.clear()
     }
+    // without the word the painter never reads a cone: such a lamp shines all round
+    if G.cones() { r.note(p.mend_cones()) } else if (p.lamps.any { l => l.cone != 0.0 }) || !G.figures().is_empty() && (p.borne.any { b => b.lamp.cone != 0.0 }) { r.note(unsaid("has a lamp with a cone", "cones")) }
+    if G.soft_shadows() { r.note(p.mend_soft()) } else if (p.lamps.any { l => l.size != 0.0 }) || !G.figures().is_empty() && (p.borne.any { b => b.lamp.size != 0.0 }) { r.note(unsaid("has a lamp with a `size`", "soft_shadows")) }
+    if G.pools() { r.note(p.mend_pools()) } else if p.has_pools() { r.note(unsaid("has a pool, or a sea with `below`, `caustics` or `surf`", "pools")) ; p.pools.clear() }
+    if G.rooms() { r.note(p.mend_room()) } else if p.has_room() { r.note(unsaid("has a `reflect` with a `room`", "rooms")) ; if p.reflect is .Some(f) { p.reflect = .Some(Reflect { room: .None, ..f }) } }
+    if !G.depth_of_field() && p.sharp_at > 0.0 { r.note(unsaid("uses `sharp_at`", "depth_of_field")) ; p.sharp_at = 0.0 }
     if G.meshes_change() { r.note(p.mend_meshes()) } else if !p.mesh_updates.is_empty() { r.note(unsaid("changes a shape", "meshes_change")) ; p.mesh_updates.clear() }
     if G.decals() { r.note(p.mend_decals()) } else if !p.decals.is_empty() { r.note(unsaid("has a mark", "decals")) ; p.decals.clear() }
     if G.monitors() { r.note(p.mend_screens()) } else if !p.screens.is_empty() { r.note(unsaid("has a monitor", "monitors")) ; p.screens.clear() }
+    if G.wall_mirrors() { r.note(p.mend_mirrors()) } else if !p.mirrors.is_empty() { r.note(unsaid("has a mirror on a wall", "wall_mirrors")) ; p.mirrors.clear() }
+    if G.refracts() { r.note(p.mend_warps()) } else if !p.warps.is_empty() || (p.things.any { t => t.refract > 0.0 }) || (p.held.any { h => h.thing.refract > 0.0 }) {
+        r.note(unsaid("bends the view", "refracts"))
+        p.warps.clear()
+        for t in mut p.things { t.refract = 0.0 }
+        for h in mut p.held { h.thing.refract = 0.0 }
+    }
+    if !G.highlights() && (p.thermal > 0.0 || (p.things.any { t => t.highlight.is_some() }) || (p.actors.any { a => a.highlight.is_some() }) || (p.actors_on.any { h => h.carried.highlight.is_some() }) || (p.held.any { h => h.thing.highlight.is_some() })) {
+        r.note(unsaid("uses `highlight` or `thermal`", "highlights"))
+        p.thermal = 0.0
+        for t in mut p.things { t.highlight = .None }
+        for a in mut p.actors { a.highlight = .None }
+        for h in mut p.actors_on { h.carried.highlight = .None }
+        for h in mut p.held { h.thing.highlight = .None }
+    }
     if !G.harms() && (p.things.any { t => t.harm.shows() }) { r.note(unsaid("has a thing with `harm`", "harms")) ; for t in mut p.things { t.harm = Harm {} } }
+    // nothing has to be taken out: the painter doesn't look at it then, and draws plaster as paint
+    if !G.wears() && p.has_wear() { r.note(unsaid("has something old or of .Plaster", "wears")) }
     if G.filters() { r.note(p.mend_filter()) } else if p.filter.is_some() { r.note(unsaid("has a filter", "filters")) ; p.filter = .None }
     r.camera = p.camera
     r.seen = r.steps + 1

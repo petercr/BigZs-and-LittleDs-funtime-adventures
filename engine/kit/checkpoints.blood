@@ -1,0 +1,98 @@
+/// Several places to begin again, kept in the game's own save. Up to 16. `reach` lights one; `last` is where to begin
+/// after a death.
+///
+///     fires: kit.checkpoints(8)
+///     if near { let _ = g.fires.reach(1, kit.Checkpoint { at: g.hero.at, yaw: g.eye.yaw, stage: 2 }) }
+///     g.fires.save("fires", mut s)
+///     g.fires.load("fires", saved, 200.0, 9)
+///     if g.fires.last() is .Some(spot) { g.hero.at = spot.at }
+namespace kit
+
+priv const MOST_SPOTS: u64 = 16
+
+@derive(Copy, Eq, Show)
+pub struct Checkpoint {
+    pub at: Vec3
+    pub yaw: f32 = 0.0
+    /// A number of the game's own: the level, the chapter.
+    pub stage: u32 = 0
+}
+
+@derive(Eq, Show)
+pub struct Checkpoints {
+    priv spots: Vec<Option<Checkpoint>>
+    priv last: Option<u64> = .None
+}
+
+/// Room for so many, 1 to 16. All are empty.
+pub fn checkpoints(many: u64) -> Checkpoints {
+    let n = std.num.min(MOST_SPOTS, std.num.max(1u64, many))
+    Checkpoints { spots: [Option<Checkpoint>.None for _ in 0..n] }
+}
+
+priv fn Checkpoint.real(spot: Checkpoint) -> bool { spot.at.is_finite() && spot.yaw.is_finite() }
+
+/// The player has reached this one: it is kept, and it is the last one now. False: there is no such number, or the place isn't real.
+pub fn Checkpoints.reach(mut c: Checkpoints, number: u64, spot: Checkpoint) -> bool {
+    if number >= c.spots.len() || !spot.real() { return false }
+    c.spots[number] = .Some(spot)
+    c.last = .Some(number)
+    true
+}
+
+pub fn Checkpoints.get(c: Checkpoints, number: u64) -> Option<Checkpoint> {
+    if number >= c.spots.len() { .None } else { c.spots[number] }
+}
+
+/// The one reached last: where to begin after a death.
+pub fn Checkpoints.last(c: Checkpoints) -> Option<Checkpoint> {
+    let .Some(n) = c.last else { return .None }
+    if n >= c.spots.len() { .None } else { c.spots[n] }
+}
+
+pub fn Checkpoints.forget(mut c: Checkpoints, number: u64) {
+    if number >= c.spots.len() { return }
+    c.spots[number] = .None
+    if c.last is .Some(n) && n == number { c.last = .None }
+}
+
+/// A prefix uses the letters, digits, underscores and dots of a save field, 52 at most.
+pub fn Checkpoints.save(c: Checkpoints, prefix: str, mut out: Save) {
+    // Save refuses a field without a name and tells it. Never write a partial save.
+    if prefix.len() > 52 || !is_field(prefix) { out.flag("", false) ; return }
+    let last_i = if c.last is .Some(n) && n < c.spots.len() && c.spots[n].is_some() { n.to_i64() } else { -1 }
+    out.count("${prefix}.last", last_i)
+    let has: Vec<i64> = []
+    for s in c.spots { has.push(if s.is_some() { 1 } else { 0 }) }
+    out.counts("${prefix}.has", has)
+    for i in 0..c.spots.len() {
+        let .Some(spot) = c.spots[i] else { continue }
+        out.place("${prefix}.$i.at", spot.at)
+        out.number("${prefix}.$i.yaw", spot.yaw)
+        out.count("${prefix}.$i.stage", spot.stage.to_i64())
+    }
+}
+
+/// All or nothing. False: something was missing or broken, and what was there before stays.
+pub fn Checkpoints.load(mut c: Checkpoints, prefix: str, saved: Saved, reach: f32, most_stage: u32) -> bool {
+    if prefix.len() > 52 || !is_field(prefix) { return false }
+    let many = c.spots.len()
+    let .Some(last_n) = saved.count("${prefix}.last", -1, (MOST_SPOTS - 1).to_i64()) else { return false }
+    let .Some(has) = saved.counts("${prefix}.has", many, 0, 1) else { return false }
+    if has.is_empty() { return false }
+    let next = checkpoints(many)
+    for i in 0..has.len() {
+        if has[i] == 0 { continue }
+        let .Some(at) = saved.place("${prefix}.$i.at", reach) else { return false }
+        let .Some(yaw) = saved.number("${prefix}.$i.yaw", std.f32.MIN, std.f32.MAX) else { return false }
+        let .Some(stage) = saved.count("${prefix}.$i.stage", 0, most_stage.to_i64()) else { return false }
+        next.spots[i] = .Some(Checkpoint { at, yaw, stage: stage.to_u32() })
+    }
+    if last_n >= 0 {
+        let n = last_n.to_u64()
+        if n >= has.len() || next.spots[n].is_none() { return false }
+        next.last = .Some(n)
+    }
+    c = next
+    true
+}

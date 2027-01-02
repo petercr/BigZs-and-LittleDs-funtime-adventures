@@ -131,12 +131,15 @@ priv fn wrap_slot(i: i64, cap: u64) -> u64 {
     (if r < 0 { r + n } else { r }).to_u64()
 }
 
-/// Moves `selected` across a grid of `cols` columns by `(dx, dy)` with wrapping.
+/// Moves `selected` across a grid of `cols` columns by `(dx, dy)` with wrapping: to the side on into the next row, up and down in its column,
+/// also when the last row isn't full.
 pub fn Inventory.step_cursor(mut inv: Inventory, cols: u64, dx: i32, dy: i32) {
     let cap = inv.slots.len()
     if cap == 0 || cols == 0 { return }
-    let delta = dx.to_i64() + dy.to_i64() * (cols % cap).to_i64()
-    inv.selected = wrap_slot(inv.selected.to_i64() + delta, cap)
+    let at = wrap_slot(inv.selected.to_i64() + dx.to_i64(), cap)
+    let col = at % cols
+    let rows = (cap - 1 - col) / cols + 1
+    inv.selected = wrap_slot((at / cols).to_i64() + dy.to_i64(), rows) * cols + col
 }
 
 priv fn Inventory.clear(mut inv: Inventory) {

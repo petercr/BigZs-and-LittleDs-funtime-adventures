@@ -24,14 +24,18 @@ fn too_large(m: model.Model, what: str) -> Option<str> {
 }
 /// Everything without pictures in one piece, whatever its materials are, and one piece for each material with pictures.
 /// What one looks through is kept apart in the same way.
-fn pieces(m: model.Model) -> Vec<Piece> {
+fn pieces(m: model.Model) -> Vec<Piece> { pieces_of(m, Vec.filled(m.nodes.len(), true)) }
+/// The same of some nodes only: `wanted` has a word for each.
+fn pieces_of(m: model.Model, wanted: [bool]) -> Vec<Piece> {
     let out: Vec<Piece> = []
     // parents come before their children
     let places: Vec<model.Affine> = []
-    for node in m.nodes {
+    for k in 0..m.nodes.len() {
+        let node = m.nodes[k]
         let own = node.rest.to_affine()
         let place = if node.parent is .Some(up) { places[up].times(own) } else { own }
         places.push(place)
+        if !wanted[k] { continue }
         let .Some(which) = node.mesh else { continue }
         let mesh = m.meshes[which]
         let mirrored = is_mirrored(place)
@@ -78,10 +82,12 @@ priv struct Surface { look: u32, color: [f32; 3], rough: f32, shine: [f32; 3], m
 priv fn surface(m: model.Model, material: Option<u64>) -> Surface {
     let .Some(i) = material else { return Surface { look: 0, color: [1.0, 1.0, 1.0], rough: 0.6, shine: [0.0, 0.0, 0.0], metal: 0.0 } }
     let s = m.materials[i]
-    Surface { look: if is_thin(s.name) { 14u32 } else { kit.Stuff.from_name(s.name).code() }, color: [s.base_color[0], s.base_color[1], s.base_color[2]], rough: s.roughness.clamp(0.0, 1.0), shine: s.emissive,
+    Surface { look: if is_thin(s.name) { 14u32 } else if is_broken_stone(s.name) { 17 } else { kit.Stuff.from_name(s.name).code() }, color: [s.base_color[0], s.base_color[1], s.base_color[2]], rough: s.roughness.clamp(0.0, 1.0), shine: s.emissive,
         // below 0 it is glass, and this is how much of what is behind it is covered
         metal: if s.alpha == .Blend { -s.base_color[3].clamp(0.02, 1.0) } else { s.metallic.clamp(0.0, 1.0) } }
 }
+/// What `orc crack --as stone` calls the inside of a stone: it looks freshly broken, without weather and cracks.
+fn is_broken_stone(name: str) -> bool { name.starts_with("broken stone") }
 /// Leaves one by one, by the material's name: `thin_leaves`, `Leaves thin.002`. The sun shines through them, and they get no picture of
 /// many leaves. `thin` by itself says nothing: somebody has a `thin_metal`. And it is a word of its own, not a part of `things_leaves`.
 fn is_thin(name: str) -> bool {

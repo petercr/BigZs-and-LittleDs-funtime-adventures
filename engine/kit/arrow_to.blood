@@ -1,0 +1,100 @@
+/// An arrow at the edge of the picture towards a place that isn't in it.
+///
+///     p.arrow_to(kit.ArrowTo { at: lighthouse })
+///
+/// Nothing shows while the place itself is in the picture: use `p.label` for that. Behind the camera it still points
+/// the right way: the direction is never divided by how far, so it doesn't flip when the place passes the side.
+namespace kit
+
+/// An arrow at the edge of the picture towards a place that isn't in it.
+@derive(Copy, Eq, Show)
+pub struct ArrowTo {
+    pub at: Vec3
+    /// In hundredths of the shorter side, like all of `p.words`.
+    pub size: f32 = 5.0
+    pub color: Color = Color { r: 255, g: 255, b: 255 }
+    /// From the edge of the picture to the arrow.
+    pub inset: f32 = 3.0
+}
+
+/// Shows nothing while the place itself is in the picture: use `p.label` for that.
+pub fn Picture.arrow_to(mut p: Picture, arrow: ArrowTo) {
+    p.arrows.push(arrow)
+}
+
+/// The arrow's middle from `.Middle` and the way it points, right and down, in hundredths. None if there is no arrow.
+fn ArrowTo.aim(a: ArrowTo, camera: Camera, aspect: f32) -> Option<(f32, f32, f32, f32)> {
+    if !(a.at.is_finite() && a.size.is_finite() && a.inset.is_finite()) { return .None }
+    if a.size <= 0.0 || a.inset < 0.0 { return .None }
+    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 16.0 / 9.0 }
+    let cam = camera.placed(aspect)
+    let d = a.at.minus(cam.at)
+    if !d.is_finite() || d.dot(d) < 1.0e-12 { return .None }
+    if camera.shows(a.at, aspect) is .Some((nx, ny)) {
+        if nx.is_finite() && ny.is_finite() && nx.abs() <= 1.0 && ny.abs() <= 1.0 { return .None }
+    }
+    // metres to the right and down: the same in front of the camera and behind it. Nothing is divided by how far.
+    let x = d.dot(cam.right())
+    let y = -d.dot(cam.up)
+    if !x.is_finite() || !y.is_finite() { return .None }
+    let half_w = if aspect >= 1.0 { 50.0 * aspect } else { 50.0 }
+    let half_h = if aspect >= 1.0 { 50.0 } else { 50.0 / aspect }
+    let margin = a.inset + a.size * 0.5
+    let inner_w = half_w - margin
+    let inner_h = half_h - margin
+    if x * x + y * y < 1.0e-12 {
+        let h = if inner_h > 0.0 { inner_h } else { (half_h - a.size * 0.5).max(0.0) }
+        return .Some((0.0f32, h, 0.0f32, 1.0f32))
+    }
+    let (cx, cy) = if inner_w > 0.0 && inner_h > 0.0 {
+        hit_rect(x, y, inner_w, inner_h)
+    } else {
+        let side_w = (half_w - a.size * 0.5).max(0.0)
+        let side_h = (half_h - a.size * 0.5).max(0.0)
+        if x.abs() * side_h >= y.abs() * side_w {
+            (if x < 0.0 { -side_w } else { side_w }, 0.0f32)
+        } else {
+            (0.0f32, if y < 0.0 { -side_h } else { side_h })
+        }
+    }
+    .Some((cx, cy, x, y))
+}
+
+priv fn hit_rect(x: f32, y: f32, hw: f32, hh: f32) -> (f32, f32) {
+    let tx = if x.abs() > 1.0e-12 { hw / x.abs() } else { std.f32.INFINITY }
+    let ty = if y.abs() > 1.0e-12 { hh / y.abs() } else { std.f32.INFINITY }
+    if tx <= ty {
+        (if x < 0.0 { -hw } else { hw }, (y * tx).clamp(-hh, hh))
+    } else {
+        ((x * ty).clamp(-hw, hw), if y < 0.0 { -hh } else { hh })
+    }
+}
+
+/// A filled triangle pointing along (dx, dy), on the 100 by 100 field, numbers in whole steps.
+priv fn arrow_path(dx: f32, dy: f32) -> str {
+    let len = (dx * dx + dy * dy).sqrt()
+    let (c, s) = if len > 0.000001 { (dx / len, dy / len) } else { (0.0f32, 1.0f32) }
+    let (x0, y0) = turn_pt(25.0, 20.0, c, s)
+    let (x1, y1) = turn_pt(90.0, 50.0, c, s)
+    let (x2, y2) = turn_pt(25.0, 80.0, c, s)
+    "M ${x0} ${y0} L ${x1} ${y1} L ${x2} ${y2} Z"
+}
+
+priv fn turn_pt(px: f32, py: f32, c: f32, s: f32) -> (i32, i32) {
+    (
+        ((px - 50.0) * c - (py - 50.0) * s + 50.0).round().to_i32(),
+        ((px - 50.0) * s + (py - 50.0) * c + 50.0).round().to_i32(),
+    )
+}
+
+/// After labels and bars. The first 16 in the order of the calls.
+fn Picture.place_arrows(mut p: Picture, aspect: f32) {
+    let shown = 0u64
+    for a in p.arrows {
+        if shown >= 16 { break }
+        let .Some((cx, cy, dx, dy)) = a.aim(p.camera, aspect) else { continue }
+        p.words.icon(.Middle, cx, cy, a.size, a.color, arrow_path(dx, dy))
+        shown += 1
+    }
+    p.arrows.clear()
+}

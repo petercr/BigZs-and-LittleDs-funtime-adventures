@@ -1,0 +1,70 @@
+/// A box in which its target moves without being followed.
+///
+///     let aim = g.calm.step(g.hero.at, kit.RIGHT, kit.UP, [])
+///     g.was = g.now
+///     g.now = kit.camera(aim.plus(kit.vec3(0.0, 4.0, 12.0)), aim, 45.0)
+///
+/// A camera that follows: `eye.step(g.calm.step(..), look_x, look_y, level)`.
+namespace kit
+
+/// A box in which its target moves without being followed.
+@derive(Copy, Eq, Show)
+pub struct DeadZone {
+    /// Metres from the middle to the side, and up and down.
+    pub wide: f32
+    pub high: f32
+    priv aim: Vec3
+}
+
+/// Begins with the target in the middle.
+pub fn dead_zone(target: Vec3, wide: f32, high: f32) -> DeadZone {
+    DeadZone { wide, high, aim: target }
+}
+
+/// At once in the middle again: after a cut or a jump to another place.
+pub fn DeadZone.jump_to(mut z: DeadZone, target: Vec3) {
+    z.aim = target
+}
+
+/// How far along an axis the target lies beyond the box. Zero, below zero or no number: that direction has no dead zone.
+priv fn beyond(along: f32, limit: f32) -> f32 {
+    if !limit.is_finite() || limit <= 0.0 { return along }
+    if along > limit { along - limit } else if along < -limit { along + limit } else { 0.0 }
+}
+
+/// From the target towards `aim`, as far as a follow camera has room. With `[]` nothing is looked for. The ball is `EYE`, as Follow uses.
+priv fn pulled(from: Vec3, to: Vec3, solids: [Solid]) -> Vec3 {
+    if solids.len() == 0 { return to }
+    let r = ray_to(from, to)
+    if r.first_ball(EYE, solids, from.far_from(to)) is .Some(h) { r.point(h.far) } else { to }
+}
+
+/// Once a step. `right` and `up` are the camera's: `c.right()` and `c.up`. Gives what the camera is to follow.
+pub fn DeadZone.step(mut z: DeadZone, target: Vec3, right: Vec3, up: Vec3, solids: [Solid]) -> Vec3 {
+    if !target.is_finite() { return target }
+    if !right.is_finite() || !up.is_finite() {
+        z.aim = target
+        return target
+    }
+    let right = right.unit()
+    if right == (Vec3 {}) {
+        z.aim = target
+        return target
+    }
+    let up = up.minus(right.times(up.dot(right))).unit()
+    if up == (Vec3 {}) {
+        z.aim = target
+        return target
+    }
+    let delta = target.minus(z.aim)
+    let along_right = delta.dot(right)
+    let along_up = delta.dot(up)
+    let rest = delta.minus(right.times(along_right)).minus(up.times(along_up))
+    let go_right = beyond(along_right, z.wide)
+    let go_up = beyond(along_up, z.high)
+    if go_right != 0.0 || go_up != 0.0 || rest != (Vec3 {}) {
+        z.aim = z.aim.plus(rest).plus(right.times(go_right)).plus(up.times(go_up))
+    }
+    z.aim = pulled(target, z.aim, solids)
+    z.aim
+}

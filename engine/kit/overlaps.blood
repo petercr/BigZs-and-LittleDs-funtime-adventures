@@ -1,0 +1,34 @@
+/// All solids that a ball touches, measured to the surface, with how far each one is.
+///
+///     for o in kit.overlaps(bomb.at, 5.0, g.crates) {
+///         let much = 1.0 - (o.far / 5.0).clamp(0.0, 1.0)
+///         g.hurt(o.which, much * 80.0)
+///     }
+///
+/// One pass through the list: a bang now and then, or a few magnets, not each of a thousand things against each other.
+/// Walls don't shield; to find out, cast a `kit.ray` to `o.at`.
+namespace kit
+
+/// A solid that a ball touches.
+@derive(Copy, Eq, Show)
+pub struct Overlap {
+    /// Its number in the list, as in `Hit.which`.
+    pub which: u64
+    /// The place on its surface that is nearest to the middle of the ball.
+    pub at: Vec3
+    /// Metres from the middle of the ball to that place. Below 0: the middle is inside, so deep. As in `Near.far`.
+    pub far: f32
+}
+
+/// All solids that a ball touches, in the order of the list.
+pub fn overlaps(middle: Vec3, radius: f32, solids: [Solid]) -> Vec<Overlap> {
+    if !middle.is_finite() || !(radius >= 0.0 && radius.is_finite()) { return [] }
+    let out: Vec<Overlap> = []
+    for i in 0..solids.len() {
+        let n = solids[i].nearest(middle)
+        if n.far <= radius {
+            out.push(Overlap { which: i, at: n.at, far: n.far })
+        }
+    }
+    out
+}

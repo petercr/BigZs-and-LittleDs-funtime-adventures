@@ -1,0 +1,22 @@
+/// Waves that run up a beach. The sea's own shader with three parts put in, so without them it is what it was.
+namespace plain
+
+priv const SURF_SHADER: u32 = 125
+priv const SURF: u32 = 126
+
+fn surf_sea() -> str {
+    SEA_WGSL.replace("// surf: beside the water", "if (s.way.y >= -0.00001 || to_water <= 0.0 || to_water >= there) { return swash(s, there); }")
+        .replace("let deep = min(", "let still = min(")
+        .replace("// surf: in the shallows", "let shore = shore_at(world, still);\n  let deep = still + shore.x;")
+        .replace("let foam = saturate(", "var foam = saturate(")
+        .replace("// surf: breaking", "foam = max(foam, smoothstep(0.50, 0.76, torn + shore.y * 0.42) * saturate(shore.y * 2.5) * (1.0 - 0.6 * saturate(pixel * 5.0)) * 0.95 * min(frame.sea_at.w, 1.0));\n  body *= 1.0 - 0.35 * shore.z;")
+        .replace("c = mix(c, vec3f(0.85) * day, foam);", "if (foam > 0.0) { c = mix(c, froth(world, pixel) * day, foam); }")
+}
+/// How high they run, metres. 0 for none.
+fn surf_of(sea: Option<kit.Sea>) -> f32 { if sea is .Some(s) { s.surf.clamp(0.0, 3.0) } else { 0.0 } }
+/// Nothing to compile until a picture has such waves.
+fn Painter.prepare_surf(mut p: Painter) {
+    p.surf_room = true
+    p.out.shader(SURF_SHADER, "$FRAME_WGSL${sun.WGSL}$AIR_WGSL$HEAVENS_WGSL$SURF_WGSL${surf_sea()}${p.below}")
+    p.out.pipeline(SURF, render.Pipeline { shader: SURF_SHADER, layouts: [FRAME_LAYOUT, p.light.layout(), DEPTH_LAYOUT, SEEN_LAYOUT], targets: [.Rgba16Float], cull: 0, blend: 1 })
+}

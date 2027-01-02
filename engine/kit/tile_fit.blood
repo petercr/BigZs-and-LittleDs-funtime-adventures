@@ -1,0 +1,39 @@
+/// The six pieces out of which every net of squares can be laid.
+///
+///     let same = [g.is_path(c, r - 1), g.is_path(c + 1, r), g.is_path(c, r + 1), g.is_path(c - 1, r)]
+///     let fit = kit.tile_fit(same[0], same[1], same[2], same[3])
+///     thing.turn = kit.turn_about(kit.UP, fit.yaw)
+namespace kit
+
+/// The six pieces out of which every net of squares can be laid.
+@derive(Copy, Eq, Show)
+pub enum TileForm { Alone, End, Straight, Corner, Tee, Cross }
+
+@derive(Copy, Eq, Show)
+pub struct TileFit {
+    pub form: TileForm
+    /// How far the piece is turned to the left, radians: 0, a quarter, a half or three quarters of a turn.
+    pub yaw: f32
+}
+
+/// Which piece fits, by which of the four neighbours belong to the same net. Ahead is -z, right is +x.
+pub fn tile_fit(ahead: bool, right: bool, back: bool, left: bool) -> TileFit {
+    match (ahead, right, back, left) {
+        (false, false, false, false) => TileFit { form: .Alone, yaw: 0.0 }
+        (true, false, false, false) => TileFit { form: .End, yaw: 0.0 }
+        (false, false, false, true) => TileFit { form: .End, yaw: degrees(90.0) }
+        (false, false, true, false) => TileFit { form: .End, yaw: degrees(180.0) }
+        (false, true, false, false) => TileFit { form: .End, yaw: degrees(270.0) }
+        (true, false, true, false) => TileFit { form: .Straight, yaw: 0.0 }
+        (false, true, false, true) => TileFit { form: .Straight, yaw: degrees(90.0) }
+        (true, true, false, false) => TileFit { form: .Corner, yaw: 0.0 }
+        (true, false, false, true) => TileFit { form: .Corner, yaw: degrees(90.0) }
+        (false, false, true, true) => TileFit { form: .Corner, yaw: degrees(180.0) }
+        (false, true, true, false) => TileFit { form: .Corner, yaw: degrees(270.0) }
+        (true, true, false, true) => TileFit { form: .Tee, yaw: 0.0 }
+        (true, false, true, true) => TileFit { form: .Tee, yaw: degrees(90.0) }
+        (false, true, true, true) => TileFit { form: .Tee, yaw: degrees(180.0) }
+        (true, true, true, false) => TileFit { form: .Tee, yaw: degrees(270.0) }
+        (true, true, true, true) => TileFit { form: .Cross, yaw: 0.0 }
+    }
+}

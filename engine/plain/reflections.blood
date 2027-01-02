@@ -16,8 +16,8 @@ priv const REFLECT_SIDE: u32 = 1024
 struct Reflections {
     /// The game's files, in their order.
     files: Vec<str> = []
-    /// Each on the card once it has come: its texture, width, height, and number of mip levels.
-    pictures: Vec<Option<(u32, u32, u32, u32)>> = []
+    /// Each on the card once it has come: its texture, width, height, number of mip levels, and its one colour when it is a single pixel.
+    pictures: Vec<Option<(u32, u32, u32, u32, kit.Color)>> = []
     /// The ticket that each one waits for.
     tickets: Vec<(u64, u64)> = []
 }
@@ -34,7 +34,7 @@ fn Painter.prepare_reflections(mut p: Painter) {
 fn Painter.reflections_are(mut p: Painter, files: [str]) {
     if files.len() > MOST_REFLECTIONS { p.says("`about` names ${files.len()} pictures with `.reflection(..)`, and a game can have $MOST_REFLECTIONS. Use the same one for rooms that look alike.") }
     p.reflections.files = [f.clone() for f in files[0..std.num.min(files.len(), MOST_REFLECTIONS)]]
-    p.reflections.pictures = [Option<(u32, u32, u32, u32)>.None for _ in p.reflections.files]
+    p.reflections.pictures = [Option<(u32, u32, u32, u32, kit.Color)>.None for _ in p.reflections.files]
 }
 /// Its file has come, or won't. `asker`: its number among all files.
 fn Painter.reflection_came(mut p: Painter, k: u64, ok: bool, bytes: [u8], asker: u64) {
@@ -65,7 +65,8 @@ fn Painter.reflection_picture(mut p: Painter, head: texture.Info, result: [u8], 
         p.out.write_texture(id, i.to_u32(), 0, w, h, w * 4, result[from..from + w.to_u64() * h.to_u64() * 4])
     }
     p.out.group(REFLECT_GROUPS + 1 + k.to_u32(), REFLECT_LAYOUT, [(.Uniform, REFLECT), (.Texture, id), (.Sampler, REPEAT)])
-    p.reflections.pictures[k] = .Some((id, head.width, head.height, levels))
+    let end = head.levels[head.levels.len() - 1].offset
+    p.reflections.pictures[k] = .Some((id, head.width, head.height, levels, kit.Color { r: result[end], g: result[end + 1], b: result[end + 2] }))
     true
 }
 /// Writes the eight reflection numbers into the uniform buffer.
@@ -94,7 +95,7 @@ fn Painter.reflection_of(mut p: Painter, picture: kit.Picture) -> (u32, [f32; 8]
         return (REFLECT_GROUPS, none)
     }
     // until it has come mirrors show the sky
-    let .Some((_, wide, high, levels)) = p.reflections.pictures[k] else { return (REFLECT_GROUPS, none) }
+    let .Some((_, wide, high, levels, _)) = p.reflections.pictures[k] else { return (REFLECT_GROUPS, none) }
     // as sharp as what a mirror sees can hold: about three of its pixels go once round its middle for each of the picture's
     let round = around_size(p.level).to_f32() * 2.83
     let (sharp, w) = (0.0f32, (wide.to_f32() / round).max(1.0))
@@ -104,4 +105,25 @@ fn Painter.reflection_of(mut p: Painter, picture: kit.Picture) -> (u32, [f32; 8]
     let top = std.num.min(sharp.ceil().to_u32(), levels - 1)
     let edge = 0.5 / std.num.max(high >> top, 1).to_f32()
     (REFLECT_GROUPS + 1 + r.map, [r.mix.clamp(0.0, 1.0), r.bright.clamp(0.0, 1000.0), r.yaw.cos(), r.yaw.sin(), sharp, edge, 0.0, 0.0])
+}
+
+/// What the shader of things calls in a game without `rooms`, as in spots.blood.
+const NO_ROOM: str = "fn room_ray(place: vec3f, r: vec3f) -> vec4f { return vec4f(r, 0.0); }\nfn room_gain(s: Surface, place: vec3f, shade: f32, given: vec3f, diffuse: vec3f) -> f32 { return 1.0; }\n"
+
+/// Use the same origin as the things, including in the other cameras.
+/// Until the map arrives the sky stays at infinity.
+fn Painter.put_room(mut p: Painter, mut frame: std.bytes.Bytes, picture: kit.Picture, amount: f32) {
+    if picture.reflect is .Some(r) && r.room is .Some(room) && !room.valid() {
+        p.says("The picture's `reflect.room` needs a finite `at` strictly between `low` and `high` on each axis.")
+    } else if amount > 0.0 && picture.reflect is .Some(r) && r.room is .Some(room) && p.reflections.pictures[r.map.to_u64()] is .Some(map) {
+        // how bright the whole picture is, once here and not at every point on a rough wall
+        let mean = map.4.light().dot(kit.vec3(0.3, 0.5, 0.2)) * r.bright.clamp(0.0, 1000.0)
+        let eye = picture.camera.at
+        let low = room.low.minus(eye)
+        let high = room.high.minus(eye)
+        let at = room.at.minus(eye)
+        let _ = put(mut frame, [low.x, low.y, low.z, amount, high.x, high.y, high.z, mean, at.x, at.y, at.z, 0.0])
+        return
+    }
+    for _ in 0..12 { frame.push_u32_le(0) }
 }

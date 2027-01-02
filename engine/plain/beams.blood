@@ -12,7 +12,7 @@ priv const AIR_SOFT_GROUP: u32 = 663
 @derive(Copy)
 struct BeamRoom { wide: u32 = 0, high: u32 = 0 }
 
-/// Whether this picture has any: without light from the sun there is nothing to scatter.
+/// Whether sunlight scatters. Lamps can throw beams of their own at night.
 fn has_beams(p: kit.Picture) -> bool {
     let l = p.sun_color.light()
     if p.beams is .Some(b) { b.much.is_finite() && b.reach.is_finite() && b.much > 0.0 && b.reach > 0.0 && l.x + l.y + l.z > 0.0 } else { false }
@@ -42,6 +42,7 @@ fn Painter.paint_beams(mut p: Painter) {
     p.out.use_group(0, FRAME_GROUP)
     p.out.use_group(1, p.light.group())
     p.out.use_group(2, DEPTH_GROUP)
+    p.out.use_group(3, SEEN_GROUP)
     p.out.draw(3, 1, 0, 0)
     p.out.end_pass()
     p.over(BEAMS_SOFT, AIR_SOFT, 0, AIR_RAW_GROUP, black)

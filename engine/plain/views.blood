@@ -44,7 +44,7 @@ fn Painter.fit_target(mut p: Painter, id: u32, size: (u32, u32)) {
         p.targets[i].size = size
     } else {
         p.targets.push(Target { id, size })
-        p.out.buffer(id + 3, FRAME_BYTES, render.UNIFORM)
+        p.out.buffer(id + 3, p.frame_bytes, render.UNIFORM)
         p.out.group(id + 4, FRAME_LAYOUT, [(.Uniform, id + 3)])
     }
     p.out.texture(id, size.0, size.1, 1, 1, .Rgba16Float, render.SAMPLED | render.TARGET)
@@ -52,11 +52,12 @@ fn Painter.fit_target(mut p: Painter, id: u32, size: (u32, u32)) {
     p.out.group(id + 2, ONE_LAYOUT, [(.Texture, id), (.Sampler, SMOOTH)])
 }
 
-struct OtherView { id: u32, view: View, draws: Vec<Draw> }
+/// `eye`: where its own camera is, and `pixels`: how many it has for a metre one metre away. Only wear asks for these two.
+struct OtherView { id: u32, view: View, draws: Vec<Draw>, eye: kit.Vec3, pixels: f32 }
 fn Painter.other_view(mut p: Painter, id: u32, size: (u32, u32), frame: [u8], matrix: [f32; 16], eye: kit.Vec3, rise: f32, right: kit.Vec3, up: kit.Vec3, ahead: kit.Vec3, wet: [f32; 4], see: [f32; 4], draws: [Draw], blocks: [Block], bytes: [u8], first: u32, mut more: std.bytes.Bytes) -> OtherView {
     p.fit_target(id, size)
     let (w, h) = (size.0.to_f32(), size.1.to_f32())
-    let b = std.bytes.Bytes.with_capacity(FRAME_BYTES)
+    let b = std.bytes.Bytes.with_capacity(p.frame_bytes)
     // Keep the tone and mist beside the rays. Turn off relief and the main eye's peephole.
     let _ = put(mut b, matrix) && put(mut b, [right.x, right.y, right.z, 0.0, up.x, up.y, up.z])
     b.push_bytes(frame[92..96])
@@ -76,7 +77,9 @@ fn Painter.other_view(mut p: Painter, id: u32, size: (u32, u32), frame: [u8], ma
     sight.figures = id + 5
     let view = View.Camera(sight)
     let shown = only_seen(draws, seen_among(view, blocks), bytes, first, mut more)
-    OtherView { id, view, draws: shown }
+    // as eye_here() in wear_edge.wgsl
+    let off = kit.vec3(see[0], see[1], see[2]).times(if wet[2] > 2.5 { -2.0 * see[3] } else { 1.0 })
+    OtherView { id, view, draws: shown, eye: eye.plus(off), pixels: h * 0.5 / up.length().max(0.001) }
 }
 
 fn paint_view<G: kit.Game, O: Others>(mut p: Painter, others: O, v: OtherView, sky: Option<u32>) {

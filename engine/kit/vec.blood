@@ -2,6 +2,7 @@
 ///
 ///     let up_there = kit.vec3(0.0, 2.0, -5.0)       // two metres up, five ahead
 ///     let way = up_there.minus(eye).unit()
+///     let here = aim.at.snapped(kit.vec3(2.0, 0.0, 2.0))   // floor pieces of two metres, at any height
 ///
 /// Blood has no `+` for structs: write `a.plus(b)`, `a.minus(b)`, `a.times(2.0)`.
 namespace kit
@@ -52,6 +53,15 @@ pub fn Vec3.on_plane(a: Vec3, normal: Vec3) -> Vec3 {
     let n = normal.unit()
     a.minus(n.times(a.dot(n)))
 }
+/// The way on after hitting a surface: what goes into it comes back `bounce` times as fast, what runs along it stays.
+/// What already leads away from the surface stays as it is.
+pub fn Vec3.bounce_off(a: Vec3, normal: Vec3, bounce: f32) -> Vec3 {
+    let n = normal.unit()
+    let into = a.dot(n)
+    if !(into < 0.0) { return a }
+    let bounce = if bounce.is_finite() && bounce >= 0.0 { bounce } else { 0.0 }
+    a.minus(n.times(into * (1.0 + bounce)))
+}
 /// From `a` (0) to `b` (1).
 pub fn Vec3.mix(a: Vec3, b: Vec3, k: f32) -> Vec3 { a.plus(b.minus(a).times(k)) }
 /// No longer than `most`.
@@ -68,6 +78,24 @@ pub fn Vec3.turned(a: Vec3, yaw: f32) -> Vec3 {
 }
 pub fn Vec3.is_finite(a: Vec3) -> bool { a.x.is_finite() && a.y.is_finite() && a.z.is_finite() }
 
+/// The nearest place of a grid with these distances along x, y and z, metres. A distance of 0 leaves that direction as it is.
+/// `from`: a place that the grid goes through.
+pub fn Vec3.snapped(a: Vec3, step: Vec3, from: Vec3 = Vec3 {}) -> Vec3 {
+    Vec3 { x: snap_one(a.x, step.x, from.x), y: snap_one(a.y, step.y, from.y), z: snap_one(a.z, step.z, from.z) }
+}
+
+/// One number to the nearest whole multiple of `step` from `from`. Halfway goes up, towards the larger number.
+priv fn snap_one(a: f32, step: f32, from: f32) -> f32 {
+    if a.is_nan() { return a }
+    // 0, below 0, or no number: leave this direction as it is
+    if !step.is_finite() || step <= 0.0 { return a }
+    let n = (a - from) / step
+    if !n.is_finite() || n.abs() > 8.0e6 { return a }
+    let low = n.floor()
+    let nearest = if n - low < 0.5 { low } else { low + 1.0 }
+    nearest * step + from
+}
+
 /// The way somebody looks: `yaw` 0 is ahead (-z), positive turns left; `tilt` positive is up. Radians.
 pub fn way_of(yaw: f32, tilt: f32) -> Vec3 {
     Vec3 { x: -yaw.sin() * tilt.cos(), y: tilt.sin(), z: -yaw.cos() * tilt.cos() }
@@ -83,6 +111,8 @@ pub fn turn_between(from: f32, to: f32) -> f32 {
 }
 /// From one yaw to another by the short way, by `most` radians and never past it.
 pub fn turn_towards(from: f32, to: f32, most: f32) -> f32 { from + std.f32.clamp(turn_between(from, to), -most, most) }
+/// The nearest whole multiple of `step`, radians: `kit.snap_yaw(yaw, kit.degrees(90.0))`.
+pub fn snap_yaw(yaw: f32, step: f32) -> f32 { snap_one(yaw, step, 0.0) }
 
 /// Degrees to radians, for numbers that a person writes.
 pub fn degrees(d: f32) -> f32 { d * 0.017453292 }

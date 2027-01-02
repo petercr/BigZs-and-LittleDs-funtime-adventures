@@ -175,17 +175,17 @@ pub fn SkillTree.save(t: SkillTree, prefix: str, mut out: Save) {
     out.counts("${prefix}.r", [r.to_i64() for r in t.ranks])
 }
 
-/// Replaces `points` and all `ranks` from `saved`. Tampered values reset ranks and points to zero.
+/// Replaces `points` and all `ranks` from `saved`. Ranks are kept by a node's place in the list. A save from before the game had its last nodes
+/// loads whole, and those begin at 0: so add nodes only at the end. Tampered values, or more ranks than nodes, reset ranks and points to zero.
 pub fn SkillTree.load(mut t: SkillTree, prefix: str, saved: Saved, max_points: u32) {
     t.wipe()
     if prefix.is_empty() || prefix.len() > 60 { return }
     let .Some(pts) = saved.count("${prefix}.pts", 0, max_points.to_i64()) else { return }
     let many = t.nodes.len()
     let .Some(rs) = saved.counts("${prefix}.r", many, 0, std.u32.MAX.to_i64()) else { return }
-    if rs.len() != many { return }
     let ranks: Vec<u32> = []
     for i in 0..many {
-        let r = rs[i].to_u32()
+        let r = if i < rs.len() { rs[i].to_u32() } else { 0 }
         if r > t.nodes[i].max_rank { return }
         ranks.push(r)
     }

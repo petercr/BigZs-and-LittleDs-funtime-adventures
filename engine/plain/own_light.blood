@@ -24,11 +24,15 @@ priv const USUAL: str = "const BRUSH = false;"
 fn Painter.shader(mut p: Painter, id: u32, text: str) {
     let again = p.own_light.again
     if !text.contains(USUAL) { if !again { p.out.shader(id, text) } ; return }
+    let text = p.warmed(text)
     if !again { p.own_light.shaders.push(id) }
     let painted = p.own_light.first != again
     // the page reads this line (cli/web/host.js): made beside the game, and until then drawn with the pipeline whose number is so far from its own
     let beside = if !again { "" } else if painted { "// beside: -$OWN_LIGHT\n" } else { "// beside: +$OWN_LIGHT\n" }
-    if painted { p.out.shader(OWN_LIGHT + id, "$beside${text.replace(USUAL, "const BRUSH = true;")}") } else { p.out.shader(id, "$beside$text") }
+    // what the lamps of a thing call. A mark has light in it and no lamps, and the soft shadows read maps that it doesn't have
+    let more = if text.contains("fn lamp_shadow(") { "${p.spots}${p.soft}${p.caustics}${p.room_text}" } else { "" }
+    let whole = "$beside$text$more"
+    if painted { p.out.shader(OWN_LIGHT + id, whole.replace(USUAL, "const BRUSH = true;")) } else { p.out.shader(id, whole) }
 }
 fn Painter.pipeline(mut p: Painter, id: u32, spec: render.Pipeline) {
     let again = p.own_light.again
@@ -50,6 +54,7 @@ fn choose_light<G: kit.Game, O: Others>(mut p: Painter, others: O, on: bool) {
     p.own_light.again = true
     p.light_pipelines()
     if p.seasons { p.leaf_pipelines() }
+    if G.wears() && p.worn.ready { p.worn_pipelines() }
     if G.harms() { p.make_harms(p.harm_room.made) }
     if G.decals() && p.decal_room { p.decal_pipelines() }
     others.pipelines(mut p)

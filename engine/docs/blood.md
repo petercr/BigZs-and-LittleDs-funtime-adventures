@@ -1,6 +1,6 @@
 # Blood is not Rust or TypeScript
 
-ORC BLOOD pins **Blood 0.0.26**. Statements go one per line (`;` is optional, or separates statements on one line), comments are `//` and `///` only (no `/* */`), and there are no imports. Every `blood ok` block below passes `blood check` and every `blood fail <reason>` block fails with that diagnostic.
+ORC BLOOD pins **Blood 0.0.29**. Statements go one per line (`;` is optional, or separates statements on one line), comments are `//` and `///` only (no `/* */`), and there are no imports. Every `blood ok` block below passes `blood check` and every `blood fail <reason>` block fails with that diagnostic.
 
 ## Ask the compiler first
 
@@ -85,7 +85,7 @@ pub fn record(mut hits: Map<str, u64>, move lane: str) {
 
 ### 4. Methods are `Type.name(x: Type, ...)`; traits use `impl Trait for Type`; `self` is reserved
 
-There is no inherent `impl Type { fn ...(&self) }` block. Free methods take the type first (`Type.method`). Trait implementations use `impl Trait for Type` with `Self`.
+There is no inherent `impl Type { fn ...(&self) }` block. Free methods take the type first (`Type.method`). Trait implementations use `impl Trait for Type` with `Self`, without `pub` or `priv` before `impl` or its `fn`.
 
 Write:
 ```blood ok
@@ -404,7 +404,7 @@ pub fn drain_ticks(steps: u64, fuel: u64) -> u64 {
 
 ### 17. Split long fluent chains (expression nesting depth)
 
-Chaining more than some 500 builder calls in one expression (such as `.model(...)` and `.sound_file(...)` on `kit.about(...)`) hits Blood 0.0.26's expression nesting ceiling (`nesting exceeds maximum resolve depth`). Split the chain every ~200 calls by binding and reassigning a `let` variable (or pass a slice to `.add_models([...])`). Positional `.Model(n)` and `.Own(n)` indices stay the same.
+Chaining more than some 500 builder calls in one expression (such as `.model(...)` and `.sound_file(...)` on `kit.about(...)`) hits Blood 0.0.29's expression nesting ceiling (`nesting exceeds maximum resolve depth`). Split the chain every ~200 calls by binding and reassigning a `let` variable (or pass a slice to `.add_models([...])`). Positional `.Model(n)` and `.Own(n)` indices stay the same.
 
 Write:
 ```blood ok

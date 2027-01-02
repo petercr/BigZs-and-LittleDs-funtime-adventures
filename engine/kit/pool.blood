@@ -1,0 +1,79 @@
+/// Places for things that come and go. A number comes with a second one that says which life it is, so an old
+/// number is known to be old. The things themselves lie in lists of the game's own.
+///
+///     if g.slots.take() is .Some(id) { g.wolves[id.place] = a_wolf(at) ; g.rocket_after = .Some(id) }
+///     if g.rocket_after is .Some(id) && g.slots.has(id) { .. fly to g.wolves[id.place] .. }
+///
+/// Games that don't use it stay as they are.
+namespace kit
+
+priv const MOST_PLACES: u64 = 4096
+
+/// A place, and which of its tenants is meant.
+@derive(Copy, Eq, Show)
+pub struct PoolId {
+    pub place: u64
+    pub life: u32
+}
+
+/// Places 0 to `most` - 1 for things that come and go. The things themselves lie in lists of the game's own.
+@derive(Eq, Show)
+pub struct Pool {
+    priv lives: Vec<u32>
+    priv used: Vec<bool>
+    priv free: Vec<u64>
+}
+
+/// So many places, 1 to 4096.
+pub fn pool(most: u64) -> Pool {
+    let n = std.num.min(MOST_PLACES, std.num.max(1u64, most))
+    let free: Vec<u64> = []
+    for k in 0..n { free.push(n - 1 - k) }
+    Pool { lives: [0u32 for _ in 0..n], used: [false for _ in 0..n], free }
+}
+
+/// A free place. None: all are taken.
+pub fn Pool.take(mut p: Pool) -> Option<PoolId> {
+    while p.free.len() > 0 {
+        let place = p.free[p.free.len() - 1]
+        p.free.truncate(p.free.len() - 1)
+        if p.lives[place] == std.u32.MAX { continue }
+        p.lives[place] += 1
+        p.used[place] = true
+        return .Some(PoolId { place, life: p.lives[place] })
+    }
+    .None
+}
+
+/// Gives the place back. False: it was given back already, or it was never one of these.
+pub fn Pool.give(mut p: Pool, id: PoolId) -> bool {
+    if !p.has(id) { return false }
+    p.used[id.place] = false
+    if p.lives[id.place] < std.u32.MAX { p.free.push(id.place) }
+    true
+}
+
+/// Whether this very one is still there.
+pub fn Pool.has(p: Pool, id: PoolId) -> bool {
+    id.place < p.used.len() && p.used[id.place] && p.lives[id.place] == id.life
+}
+
+/// All that are there, by place.
+pub fn Pool.all(p: Pool) -> Vec<PoolId> {
+    let out: Vec<PoolId> = []
+    for i in 0..p.used.len() {
+        if p.used[i] { out.push(PoolId { place: i, life: p.lives[i] }) }
+    }
+    out
+}
+
+pub fn Pool.count(p: Pool) -> u64 {
+    let n: u64 = 0
+    for u in p.used { if u { n += 1 } }
+    n
+}
+
+/// For tests: this unused place has already had so many lives, so the next take is one more.
+priv fn pool_set_life(mut p: Pool, place: u64, life: u32) {
+    if place < p.lives.len() { p.lives[place] = life }
+}

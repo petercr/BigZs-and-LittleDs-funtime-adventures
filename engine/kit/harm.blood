@@ -18,6 +18,7 @@ pub struct Harm {
     /// 0 none, 0.4 a breath of white on metal and edges, 1 thick rime.
     pub frost: f32 = 0.0
     /// Where the fire began, metres from its middle in its own axes, and how far it gets. A `reach` of 0: everywhere at once.
+    /// Below 0: nowhere yet. So one that grows starts below 0 or just above it, or the whole thing is burnt for one picture.
     pub from: Vec3 = Vec3 {}
     pub reach: f32 = 0.0
 }

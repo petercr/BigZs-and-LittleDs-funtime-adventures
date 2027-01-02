@@ -1,0 +1,47 @@
+/// One action that is on while its key is held, or from one tap to the next.
+///
+///     let aims = g.aim.step(i, AIM)
+///     g.eye.lens = if aims { 30.0 } else { 60.0 }
+///
+///     let crouched = g.crouch.step(i, CROUCH)
+///     g.stance.step(mut g.hero, if crouched { Posture.Crouch } else { Posture.Stand }, g.level)
+///
+/// The game's options set `toggle` at any time. Save that choice (`s.flag("aim.toggle", g.aim.toggle)`), not what is on.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct Latch {
+    /// True: tap for on, tap for off. The game's options set it, at any time.
+    pub toggle: bool = false
+    priv on: bool = false
+    priv was_toggle: bool = false
+    priv waits: bool = false
+}
+
+pub fn latch(toggle: bool) -> Latch {
+    Latch { toggle, was_toggle: toggle }
+}
+
+/// Once a step. True: it is on.
+pub fn Latch.step(mut l: Latch, i: Input, action: u32) -> bool {
+    if l.toggle != l.was_toggle { l.clear() }
+    l.was_toggle = l.toggle
+    if l.waits {
+        if i.holds(action) && !i.pressed(action) { return false }
+        l.waits = false
+    }
+    if l.toggle {
+        if i.pressed(action) { l.on = !l.on }
+    } else {
+        l.on = i.holds(action)
+    }
+    l.on
+}
+
+pub fn Latch.is_on(l: Latch) -> bool { l.on }
+
+/// Off, and off until the key is pressed anew: after a death, or when something else ends the aiming.
+pub fn Latch.clear(mut l: Latch) {
+    l.on = false
+    l.waits = true
+}
