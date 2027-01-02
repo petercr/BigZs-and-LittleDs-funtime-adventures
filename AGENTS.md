@@ -44,7 +44,7 @@ orc blood show NAME                      # inspect a symbol's docs, signature, o
 - Keep passing plays in `plays/*.play`: `orc check` re-runs kept plays so earlier behavior cannot regress silently.
 - In a unit test (`game/*_tests.blood`) compare two values: `assert reached >= 5` shows both when it fails, a plain condition such as `assert all_reached` shows none. Write one test for each case instead of a loop over them, or the answer doesn't say which one failed.
 
-`orc help puddles` says what a look is called in this engine: shafts of light, wet asphalt, far ridges, foam, gusts, or whatever name you know. `orc help COMMAND` says more about each; `orc help play` is all there is to know about writing a play:
+Use `orc help COMMAND` for command details. Run `orc help play` for the full guide to writing a play.
 
 ```
 # plays/win.play
@@ -64,6 +64,8 @@ The folder began as a whole game: code, models, plays that passed. If yours is a
 4. Make your own `win.play` and `lose.play` as soon as the game can be won and lost. Nobody writes a win by hand in a game that is steered: write `auto()` in `game.blood`, a simple player that wins, and let `orc play --auto --write plays/win.play` record it. Put your `expect` lines at its end, and a `wait 3s` behind them if the end picture comes later.
 
 ## Looks
+
+Use `orc help puddles` to find the engine's name for a visual effect. You can also search for shafts of light, wet asphalt, far ridges, or foam.
 
 Plain shapes are for finding out whether the game plays well. Before anybody else sees it, read `engine/docs/looks.md` and work by it:
 
